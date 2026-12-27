@@ -1,0 +1,42 @@
+namespace bloodymusic
+
+/// Blood's Linux system symbols substitute punctuation for several music controls.
+/// Rasterize the small set used by Home once, at a resolution above their display size.
+fn load_icons(mut sh: ui.Window, mut s: State) -> bool needs { ui.WindowHost } {
+    for (name, color, filled, path) in [
+        ("home", "e0122f", true, "M1 11L12 1L17 5V3H20V8L23 11L21.5 13L12 4L2.5 13Z M4 12L12 6L20 12V22H4Z M9 19H15V13H9Z"),
+        ("library", "b5aaac", false, "M4 3H20Q23 3 23 6V18Q23 21 20 21H4Q1 21 1 18V6Q1 3 4 3Z M9 3V21M5 8H6M5 12H6"),
+        ("plus", "b5aaac", false, "M12 3V21M3 12H21"),
+        ("search", "b5aaac", false, "M17.5 10A7.5 7.5 0 1 1 2.5 10A7.5 7.5 0 1 1 17.5 10 M15 16L22 23"),
+        ("lines", "b5aaac", false, "M3 7H21M3 12H21M3 17H21"),
+        ("pin", "e0122f", true, "M5 2H19V5L16 7V12L20 15V17H13L12 24L11 17H4V15L8 12V7L5 5Z"),
+        ("folder", "b5aaac", false, "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z M2 10H22"),
+        ("expand", "b5aaac", false, "M9 5L16 12L9 19"),
+        ("back", "675253", false, "M15 4L8 12L15 20"),
+        ("forward", "675253", false, "M9 4L16 12L9 20"),
+        ("wave", "ff3550", false, "M3 10V14M7 5V19M12 1V23M17 7V17M21 10V14"),
+        ("liked", "ffffff", true, "M12 23C10 17 1 14 1 7C1 1 8 -1 12 5C16 -1 23 1 23 7C23 14 14 17 12 23Z"),
+        ("heart", "b5aaac", false, "M12 22C10 17 2 13 2 7C2 2 9 1 12 6C15 1 22 2 22 7C22 13 14 17 12 22Z"),
+        ("add", "b5aaac", false, "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M12 8V16M8 12H16"),
+        ("shuffle", "b5aaac", false, "M2 6H5C10 6 13 18 18 18H22M19 15L22 18L19 21 M2 18H5Q7 18 10 14 M14 9Q16 6 18 6H22 M19 3L22 6L19 9"),
+        ("previous", "f6f0f0", true, "M1 11L11 6Q12 5 12 7V11L22 6Q23 5 23 7V17Q23 19 22 18L12 13V17Q12 19 11 18L1 13Q0 12 1 11Z"),
+        ("next", "f6f0f0", true, "M23 11L13 6Q12 5 12 7V11L2 6Q1 5 1 7V17Q1 19 2 18L12 13V17Q12 19 13 18L23 13Q24 12 23 11Z"),
+        ("pause", "0a0708", true, "M5 4Q5 2 7 2H9Q11 2 11 4V20Q11 22 9 22H7Q5 22 5 20Z M15 4Q15 2 17 2H19Q21 2 21 4V20Q21 22 19 22H17Q15 22 15 20Z"),
+        ("repeat", "b5aaac", false, "M3 11V9Q3 6 7 6H19L16 3M19 6L16 9 M21 13V15Q21 18 17 18H5L8 15M5 18L8 21"),
+        ("now", "b5aaac", false, "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M10 9V15L16 12Z"),
+        ("lyrics", "b5aaac", false, "M5 3H19Q22 3 22 6V15Q22 18 19 18H12L6 22V18H5Q2 18 2 15V6Q2 3 5 3Z M8 9H10V11L8 13M14 9H16V11L14 13"),
+        ("queue", "b5aaac", false, "M3 3H21Q23 3 23 5V8Q23 10 21 10H3Q1 10 1 8V5Q1 3 3 3Z M2 15H22M2 21H22"),
+        ("visuals", "b5aaac", false, "M2 3H22Q23 3 23 5V16Q23 18 22 18H2Q1 18 1 16V5Q1 3 2 3Z M7 22H17 M11 7L12 10L15 11L12 12L11 15L10 12L7 11L10 10Z M16 6V8M15 7H17"),
+        ("sound", "b5aaac", false, "M2 9H6L11 4V20L6 15H2Z M15 8Q18 12 15 16M19 5Q24 12 19 19"),
+        ("playing", "e0122f", false, "M2 9H6L11 4V20L6 15H2Z M15 8Q18 12 15 16M19 5Q24 12 19 19"),
+    ] {
+        let fill = if filled { "#$color" } else { "none" }
+        let stroke = if filled { "none" } else { "#$color" }
+        let doc = "<svg viewBox='0 0 24 24'><path d='$path' fill='$fill' fill-rule='evenodd' stroke='$stroke' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/></svg>"
+        let icon = svg.render(std.bytes.of_str(doc), 64, 64) ?? return false
+        let id = sh.upload_image(icon.pixels, 64, 64)
+        if id.is_none() { return false }
+        let _ = s.images.insert(name.clone(), id)
+    }
+    true
+}

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Install the renderer and point Blood at the same Clang layout on developer machines and CI.
+set -eu
+archive=${1:?Pass the path to wgpu-linux-x86_64-release.zip from wgpu-native v29.0.1.1}
+sha256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
+
+prefix="$HOME/.local/share/bloodymusic"
+clang=$(command -v clang-19)
+lld=$(command -v ld.lld-19)
+mkdir -p "$prefix/bin" "$prefix/lib"
+unzip -oq "$archive" 'include/*' 'lib/*.so' -d "$prefix"
+ln -sfn "$clang" "$prefix/bin/clang"
+ln -sfn "$lld" "$prefix/bin/ld.lld"
+ln -sfn "$(dirname "$("$clang" -print-resource-dir)")" "$prefix/lib/clang"
+install -m 755 "$(dirname "$0")/linux-cc" "$prefix/bin/blood-cc"

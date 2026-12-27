@@ -1,0 +1,42 @@
+namespace bloodymusic
+
+@derive(Copy, Eq)
+enum Kind { All, Playlists, Podcasts, Albums, Artists, Folder }
+
+struct Card {
+    name: str
+    cover: str
+    note: str = ""
+    kind: Kind = .Playlists
+    pinned: bool = false
+    playing: bool = false
+    ep: bool = false
+}
+
+struct Shelf { name: str, cards: Vec<Card> }
+
+struct State {
+    library: Vec<Card>
+    recent: Vec<Card>
+    shelves: Vec<Shelf>
+    images: Map<str, ui.ImageId> = Map.new()
+    filter: Kind = .All
+    query: str = ""
+    collapsed: bool = false
+}
+
+enum Msg { Home, Search, Query(str), ToggleLibrary, Filter(Kind) }
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Home => {
+            s.query = ""
+            cmds.focus(ui.Id.none())
+        }
+        .Search => cmds.focus(ui.key("window").child("up").child("main").child("top").child("ask").child("q"))
+        .Query(q) => s.query = move q
+        .ToggleLibrary => s.collapsed = !s.collapsed
+        .Filter(k) => s.filter = if s.filter == k { .All } else { k }
+    }
+    move cmds
+}

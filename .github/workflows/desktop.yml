@@ -1,0 +1,88 @@
+name: Desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x64
+            runner: ubuntu-24.04
+          - platform: Windows x64
+            runner: windows-2025
+          - platform: macOS Apple silicon and Intel
+            runner: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood on Linux and macOS
+        if: runner.os != 'Windows'
+        uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+
+      - name: Install Blood on Windows
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          $zip = "blood-0.0.25-windows-x86_64.zip"
+          gh release download v0.0.25 --repo anomalyco/blood --pattern $zip --dir $env:RUNNER_TEMP
+          $archive = Join-Path $env:RUNNER_TEMP $zip
+          if ((Get-FileHash $archive).Hash -ne "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914") {
+            throw "Blood archive checksum mismatch"
+          }
+          Expand-Archive $archive "$env:RUNNER_TEMP\blood"
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+
+      - name: Install Linux renderer
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            mesa-vulkan-drivers fonts-noto-cjk unzip xvfb xauth
+          zip=wgpu-linux-x86_64-release.zip
+          gh release download v29.0.1.1 --repo gfx-rs/wgpu-native --pattern "$zip" --dir "$RUNNER_TEMP"
+          tools/setup-linux "$RUNNER_TEMP/$zip"
+          . ./env.sh
+          echo "BLOOD_CC=$BLOOD_CC" >> "$GITHUB_ENV"
+
+      - name: Check and build
+        shell: bash
+        run: |
+          blood --version
+          blood pkg fetch
+          blood check
+          blood lint
+          mkdir -p out
+          blood build bloodymusic.main -o "out/bloodymusic${{ runner.os == 'Windows' && '.exe' || '' }}"
+
+      - name: Build Intel Mac and check both architectures
+        if: runner.os == 'macOS'
+        run: |
+          blood build bloodymusic.main --target macos-x64 -o out/bloodymusic-intel
+          lipo -verify_arch arm64 out/bloodymusic
+          lipo -verify_arch x86_64 out/bloodymusic-intel
+
+      - name: Test the interface
+        run: blood test app/bloodymusic
+
+      - name: Launch a Linux window
+        if: runner.os == 'Linux'
+        run: timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' ./out/bloodymusic --frames 1

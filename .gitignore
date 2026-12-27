@@ -1,0 +1,9 @@
+.blood/
+/out/
+.DS_Store
+.env
+.env.*
+*.pem
+*.keychain-db
+state.json
+library.json

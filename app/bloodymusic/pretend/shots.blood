@@ -1,0 +1,35 @@
+namespace bloodymusic
+
+/// Render through the same window and draw function, without the host's sample keystrokes.
+fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FILE.png WIDTH HEIGHT [SCROLL]")
+        return 1
+    }
+    let w = std.num.parse_u64(args[1]) ?? return 1
+    let h = std.num.parse_u64(args[2]) ?? return 1
+    if w < 360 || h < 420 || w > 4096 || h > 4096 { return 1 }
+    let sh = ui.Window.open(w.to_f32(), h.to_f32(), "Bloody Music", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let s = demo()
+    if !load_assets(mut sh, mut s) { return 3 }
+    let scene = ui.Scene.open<Msg>(256, w.to_f32(), h.to_f32())
+    defer scene.close()
+    for i in 0u64..5 {
+        if i == 2 && args.len() > 3 {
+            let dy = std.num.parse_u64(args[3]) ?? return 1
+            scene.input_with(mut s, .Wheel { x: w.to_f32() - 80.0, y: 280.0, dy: dy.to_f32() }, draw, on)
+        }
+        scene.input_with(mut s, .Tick { now_ns: 1_000_000_000 + i * 16_666_667 }, draw, on)
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut sh, draw)
+        if !(kind is .Idle) { let _ = sh.present_offscreen(mut scene, kind, false) }
+    }
+    if sh.screenshot(args[0]) { 0 } else { 4 }
+}
+
+namespace bloodymusic.shots
+
+pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host } { bloodymusic.snapshot() } }

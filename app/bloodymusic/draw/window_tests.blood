@@ -1,0 +1,53 @@
+namespace bloodymusic
+
+priv fn step(mut scene: ui.Scene<Msg>, mut s: State, event: ui.Input) {
+    scene.input_with(mut s, event, draw, on)
+    let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
+}
+
+test "the library filters independently of Home and can be restored" {
+    let s = demo()
+    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
+    defer scene.close()
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    let side = ui.key("window").child("up").child("side")
+    let albums = side.child("filters").child("Albums")
+    let liked = side.child("library").index(0)
+    assert scene.rect_of(liked) is .Some(_)
+    step(mut scene, mut s, .Activate { id: albums })
+    assert s.filter == .Albums
+    assert scene.rect_of(liked) is .None
+    step(mut scene, mut s, .Activate { id: albums })
+    assert s.filter == .All
+    assert scene.rect_of(liked) is .Some(_)
+}
+
+test "search opens from the keyboard and Escape returns to Home" {
+    let s = demo()
+    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
+    defer scene.close()
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    let page = ui.key("window").child("up").child("main").child("body").child("page").child("content")
+    step(mut scene, mut s, .Key { key: .Char { ch: 'l' }, mods: ui.Mods { cmd: true } })
+    step(mut scene, mut s, .Commit { text: "Goa" })
+    assert s.query == "Goa"
+    assert scene.rect_of(page.child("Your library")) is .Some(_)
+    step(mut scene, mut s, .Key { key: .Escape })
+    assert s.query.is_empty()
+    assert scene.rect_of(page.child("hello")) is .Some(_)
+}
+
+test "the player stays visible while Home scrolls in a narrow window" {
+    let s = demo()
+    let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
+    defer scene.close()
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    let window = ui.key("window")
+    let page = window.child("up").child("main").child("body").child("page")
+    let bar = window.child("bar")
+    let before = scene.rect_of(bar)
+    assert before is .Some(r) && r.y + r.h == 844.0
+    step(mut scene, mut s, .Wheel { x: 240.0, y: 300.0, dy: 240.0 })
+    assert scene.scroll_of(page) > 0.0
+    assert scene.rect_of(bar) == before
+}

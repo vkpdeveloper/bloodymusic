@@ -1,0 +1,64 @@
+namespace bloodymusic
+
+const TITLE: u8 = 16
+const REGULAR: u8 = 17
+const MEDIUM: u8 = 18
+const HALF: u8 = 19
+const JAPANESE: u8 = 20
+const BACK: u32 = 0x0a0708
+const TEXT: u32 = 0xf6f0f0
+const DIM: u32 = 0xb5aaac
+const BRIGHT: u32 = 0xff3550
+
+fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+
+fn type_of(size: f32, face: u8, rgb: u32) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) }
+}
+
+// On Linux the toolkit's default fallback face has no Japanese glyphs.
+fn card_type(words: str, size: f32, face: u8, rgb: u32) -> ui.Style {
+    for ch in words.chars() {
+        if ch >= 0x3040 && ch <= 0x9fff { return type_of(size, JAPANESE, rgb) }
+    }
+    type_of(size, face, rgb)
+}
+
+fn line(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, style: ui.Style) {
+    v.text_box(key, words, w, px(std.f32.ceil(style.font.size_pt * 1.42)), v.style(style))
+}
+
+fn icon(mut v: ui.View<Msg>, s: State, name: str, box: f32, size: f32) {
+    v.col(name, ui.Box { w: px(box), h: px(box), align: .Center, justify: .Center }) { v =>
+        v.image("i", ui.Size { w: size, h: size }, s.images.lookup(name) ?? ui.ImageId.none())
+        v.decorative()
+    }
+}
+
+fn cover(mut v: ui.View<Msg>, s: State, name: str, size: f32, radius: f32) {
+    let st = v.style(ui.Style { radius, clip_children: true })
+    v.stack("art", ui.Box { w: px(size), h: px(size), style: st }) { v =>
+        if name == "liked" {
+            let wash = ui.Gradient { from: ink(BRIGHT), to: ink(0x4a0612), vertical: true }
+            v.rect("wash", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(wash) }) })
+            icon(mut v, s, name, size, size * 0.42)
+        } else {
+            icon(mut v, s, name, size, if name == "folder" { size * 0.55 } else { size })
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let side = if s.collapsed || w < 800.0 { 76.0 } else { 320.0 }
+    v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
+        v.key(.Escape, ui.Mods {}, .Home)
+        v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .Search)
+        v.row("up", ui.Box { h: .Fill }) { v =>
+            sidebar(mut v, s, side)
+            home(mut v, s, w - side)
+        }
+        player(mut v, s, w)
+    }
+}
