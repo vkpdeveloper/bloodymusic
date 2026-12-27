@@ -4,7 +4,7 @@ namespace bloodymusic
 fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let args = std.os.args()
     if args.len() < 3 {
-        std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FILE.png WIDTH HEIGHT [SCROLL]")
+        std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FILE.png WIDTH HEIGHT [SCROLL] [PANEL] [SNAPSHOT.json]")
         return 1
     }
     let w = std.num.parse_u64(args[1]) ?? return 1
@@ -15,6 +15,25 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
     defer sh.close()
     let s = demo()
     if !load_assets(mut sh, mut s) { return 3 }
+    if args.len() > 5 {
+        let json = std.sys.Fs.read(args[5]) ?? return 1
+        let live = parse_live(json) ?? return 1
+        let session = Session {}
+        receive_art(mut sh, mut s, mut session, live.artKey, live.artData)
+        apply_live(mut s, move live)
+    }
+    if args.len() > 4 {
+        match args[4] {
+            "home" => ()
+            "waiting" => {
+                s.panel = "account"
+                s.connecting = true
+                s.code = "8ef211"
+            }
+            "account" | "now" | "queue" => s.panel = args[4].clone()
+            _ => return 1
+        }
+    }
     let scene = ui.Scene.open<Msg>(256, w.to_f32(), h.to_f32())
     defer scene.close()
     for i in 0u64..5 {

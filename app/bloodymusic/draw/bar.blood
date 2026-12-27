@@ -1,55 +1,122 @@
 namespace bloodymusic
 
-/// A still frame from the sample library. No player is running.
+priv fn player_time(seconds: f64) -> str {
+    let whole = seconds.to_u64()
+    let minutes = whole / 60
+    let rest = whole % 60
+    if rest < 10 { "$minutes:0$rest" } else { "$minutes:$rest" }
+}
+
+priv fn player_control(mut v: ui.View<Msg>, s: State, name: str, box: f32, size: f32, move msg: Msg, active: bool = false) {
+    let st = v.style(ui.Style {
+        corners: .Circle
+        bg: if active { .Some(ink(0x5e0716)) } else { .None }
+        hover_bg: .Some(ink(if active { 0x790d20 } else { 0x241e20 }))
+    })
+    v.stack(name, ui.Box { w: px(box), h: px(box), style: st }) { v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED } else { 0 }, name)
+        icon(mut v, s, if name == "heart" && active { "liked" } else { name }, box, size)
+        if name == "repeat" && active && s.live.repeat == "one" {
+            v.row("one", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+                v.text("number", "1", v.style(type_of(8.0, HALF, TEXT)))
+            }
+        }
+    }
+}
+
+// The bridge drains one command per poll. Commit the final position once per gesture.
+priv fn player_slider(mut v: ui.View<Msg>, action: str, value: f64, limit: f64) {
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        if !(ev.kind is .End) { return .None }
+        let amount = ev.ratio_x().to_f64() * limit
+        let target = if action == "volume" { std.f64.round(amount) } else { amount }
+        .Some(.Command(action.clone(), "$target"))
+    })
+    v.on_key(.Left, ui.Mods {}, .Command(action.clone(), "${std.f64.max(0.0, value - 5.0)}"))
+    v.on_key(.Right, ui.Mods {}, .Command(action.clone(), "${std.f64.min(limit, value + 5.0)}"))
+    v.describe(0, action)
+    v.describe_range(value.to_f32(), 0.0, limit.to_f32(), true, true)
+}
+
 fn player(mut v: ui.View<Msg>, s: State, w: f32) {
     let slim = w < 860.0
     let tiny = w < 500.0
     let side = if slim { w - (if tiny { 166.0 } else { 212.0 }) } else { (w - 330.0) * 0.5 }
+    let playing = !s.connected || s.live.playing
+    let duration = if s.connected { s.live.duration } else { 131.0 }
+    let position = if s.connected { s.live.position } else { 48.6 }
+    let level = if s.connected { s.live.volume } else { 85.0 }
     v.stack("bar", ui.Box { h: px(88.0), style: v.style(ui.Style { bg: .Some(ink(0x0e0a0b)) }) }) { v =>
-        let progress = w * 48.6 / 131.0
+        let progress = if duration > 0.0 { w * (position / duration).to_f32() } else { 0.0 }
         v.row("line", ui.Box { h: px(5.0), pad: ui.Insets { top: 2.0 } }) { v =>
             let gradient = ui.Gradient { from: ink(0x5e0716), to: ink(BRIGHT) }
             v.rect("on", ui.Box { w: px(progress), h: .Fill, style: v.style(ui.Style { gradient: .Some(gradient) }) })
             v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x241e20)) }) })
         }
-        v.row("head", ui.Box { pad: ui.Insets { left: progress - 3.5 } }) { v =>
+        v.row("head", ui.Box { h: px(14.0), pad: ui.Insets { left: std.f32.clamp(progress - 3.5, 0.0, w - 7.0) } }) { v =>
+            if s.connected && duration > 0.0 { player_slider(mut v, "seek", position, duration) }
             v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BRIGHT)) }) })
         }
         v.row("parts", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: 6.0 } }) { v =>
             let gap: f32 = if tiny { 9.0 } else { 14.0 }
             v.row("now", ui.Box { w: px(side), gap, align: .Center, pad: ui.Insets { left: if tiny { 12.0 } else { 16.0 } } }) { v =>
-                cover(mut v, s, "c01", if tiny { 44.0 } else { 56.0 }, 6.0)
-                v.col("song", ui.Box { w: if tiny { .Fill } else { .Hug } }) { v =>
-                    line(mut v, "title", "Night Drive", if tiny { .Fill } else { .Hug }, type_of(16.0, MEDIUM, TEXT))
-                    line(mut v, "artist", "Ishaan Verma", if tiny { .Fill } else { .Hug }, type_of(14.0, REGULAR, DIM))
+                let art = if s.connected { s.live.cover } else { "c01" }
+                let title = if !s.connected { "Night Drive" } else if s.live.title.is_empty() { "YouTube Music" } else { s.live.title }
+                let artist = if s.connected { s.live.artist } else { "Ishaan Verma" }
+                let width: ui.Sizing = if tiny || s.connected { .Fill } else { .Hug }
+                v.row("track", ui.Box { w: width, gap, align: .Center }) { v =>
+                    v.on_click(.Panel("now"))
+                    cover(mut v, s, art, if tiny { 44.0 } else { 56.0 }, 6.0)
+                    v.col("song", ui.Box { w: width }) { v =>
+                        line(mut v, "title", title, width, card_type(title, 16.0, MEDIUM, TEXT))
+                        line(mut v, "artist", artist, width, card_type(artist, 14.0, REGULAR, DIM))
+                    }
                 }
-                if !tiny { icon(mut v, s, "heart", 36.0, 21.0) }
-                if !slim { icon(mut v, s, "add", 36.0, 20.0) }
+                if !tiny { player_control(mut v, s, "heart", 36.0, 21.0, .Command("like", ""), s.connected && s.live.liked) }
+                if !slim { player_control(mut v, s, "add", 36.0, 20.0, .Command("save", "")) }
             }
             v.row("transport", ui.Box { gap: if tiny { 4.0 } else { 10.0 }, align: .Center, justify: .Center }) { v =>
-                if !slim { icon(mut v, s, "shuffle", 36.0, 21.0) }
+                if !slim { player_control(mut v, s, "shuffle", 36.0, 21.0, .Command("shuffle", ""), s.connected && s.live.shuffle) }
                 let box: f32 = if tiny { 32.0 } else { 40.0 }
-                icon(mut v, s, "previous", box, 29.0)
-                v.col("button", ui.Box { w: px(42.0), h: px(42.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(TEXT)) }) }) { v =>
-                    icon(mut v, s, "pause", 42.0, 18.0)
+                player_control(mut v, s, "previous", box, 29.0, .Command("previous", ""))
+                v.col("button", ui.Box { w: px(42.0), h: px(42.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(TEXT)) }) }) { v =>
+                    v.on_click(.Command("toggle", ""))
+                    v.describe(0, if playing { "Pause" } else { "Play" })
+                    if playing {
+                        icon(mut v, s, "pause", 42.0, 18.0)
+                    } else {
+                        v.canvas_static("play", ui.Size { w: 18.0, h: 18.0 }) { c =>
+                            c.tri_solid(ui.canvas.Pt.new(4.0, 1.0), ui.canvas.Pt.new(17.0, 9.0), ui.canvas.Pt.new(4.0, 17.0), ink(BACK), 0)
+                        }
+                    }
                 }
-                icon(mut v, s, "next", box, 29.0)
-                if !slim { icon(mut v, s, "repeat", 36.0, 21.0) }
+                player_control(mut v, s, "next", box, 29.0, .Command("next", ""))
+                if !slim {
+                    let repeating = s.connected && (s.live.repeat == "all" || s.live.repeat == "one")
+                    player_control(mut v, s, "repeat", 36.0, 21.0, .Command("repeat", ""), repeating)
+                }
             }
             if slim {
-                icon(mut v, s, "queue", 44.0, 19.0)
+                player_control(mut v, s, "queue", 44.0, 19.0, .Panel("queue"), s.panel == "queue")
             } else {
                 v.row("more", ui.Box { w: px(side), pad: ui.Insets { right: 18.0 }, gap: 2.0, align: .Center, justify: .End }) { v =>
                     if w >= 1200.0 {
-                        v.text("time", "0:48 / 2:11", v.style(type_of(14.0, REGULAR, 0x8b7f81)))
+                        v.text("time", "${player_time(position)} / ${player_time(duration)}", v.style(type_of(14.0, REGULAR, 0x8b7f81)))
                         v.spacer("gap", px(8.0), px(1.0))
                     }
-                    for name in ["now", "lyrics", "queue", "visuals"] { icon(mut v, s, name, 36.0, 20.0) }
+                    player_control(mut v, s, "now", 36.0, 20.0, .Panel("now"), s.panel == "now")
+                    player_control(mut v, s, "lyrics", 36.0, 20.0, .Command("lyrics", ""))
+                    player_control(mut v, s, "queue", 36.0, 20.0, .Panel("queue"), s.panel == "queue")
+                    player_control(mut v, s, "visuals", 36.0, 20.0, .Command("show", ""))
                     v.spacer("space", px(6.0), px(1.0))
-                    icon(mut v, s, "sound", 32.0, 20.0)
+                    player_control(mut v, s, "sound", 32.0, 20.0, .Command("mute", ""), level == 0.0)
                     let volume = std.f32.min(92.0, side - 218.0)
-                    v.row("volume", ui.Box { w: px(volume), h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x322d2e)) }) }) { v =>
-                        v.rect("level", ui.Box { w: px(volume * 0.85), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(TEXT)) }) })
+                    v.row("volume", ui.Box { w: px(volume), h: px(32.0), align: .Center }) { v =>
+                        if s.connected { player_slider(mut v, "volume", level, 100.0) }
+                        v.row("track", ui.Box { h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x322d2e)) }) }) { v =>
+                            v.rect("level", ui.Box { w: px(volume * (level / 100.0).to_f32()), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(TEXT)) }) })
+                        }
                     }
                 }
             }

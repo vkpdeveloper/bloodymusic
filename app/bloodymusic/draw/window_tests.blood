@@ -51,3 +51,33 @@ test "the player stays visible while Home scrolls in a narrow window" {
     assert scene.scroll_of(page) > 0.0
     assert scene.rect_of(bar) == before
 }
+
+test "sign in opens from a narrow window and queues the pairing request" {
+    let s = demo()
+    let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
+    defer scene.close()
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    let main = ui.key("window").child("up").child("main")
+    step(mut scene, mut s, .Activate { id: main.child("top").child("account") })
+    assert s.panel == "account"
+    let actions = main.child("body").child("account").child("content").child("account").child("music").child("actions")
+    step(mut scene, mut s, .Activate { id: actions.child("connect") })
+    assert s.pending.len() == 1 && s.pending[0].action == "connect"
+}
+
+test "connected search submits once and play sends a browser command" {
+    let s = demo()
+    apply_live(mut s, Live { account: "Listener", view: "home" })
+    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
+    defer scene.close()
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    step(mut scene, mut s, .Key { key: .Char { ch: 'l' }, mods: ui.Mods { cmd: true } })
+    step(mut scene, mut s, .Commit { text: "Chill & acoustic" })
+    assert s.pending.is_empty()
+    step(mut scene, mut s, .Key { key: .Enter })
+    assert s.pending.len() == 1 && s.pending[0].action == "search" && s.pending[0].value == "Chill & acoustic"
+    let button = ui.key("window").child("bar").child("parts").child("transport").child("button")
+    step(mut scene, mut s, .Activate { id: button })
+    assert s.pending.len() == 2 && s.pending[1].action == "toggle"
+    assert std.json.encode(s.pending[1]).contains(r#""value":"""#)
+}

@@ -13,25 +13,23 @@ fn home(mut v: ui.View<Msg>, s: State, width: f32) {
         }
         v.col("body", ui.Box { h: .Fill }) { v =>
             v.spacer("toolbar", .Fill, px(56.0))
-            v.scroll("page", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            let page = if !s.panel.is_empty() { s.panel } else if s.connected { "${s.live.view}/${s.live.heading}" } else { "page" }
+            v.scroll(page, ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
                 v.col("content", ui.Box { pad: ui.Insets.xy(margin, 24.0) }) { v =>
-                    if s.query.trim().is_empty() {
-                        let font = if inner < 360.0 { 42.0f32 } else { 53.0 }
-                        v.text_box("hello", "Good evening", .Fill, px(60.0), v.style(type_of(font, TITLE, 0xffffff)))
-                        v.describe_heading()
-                        v.spacer("gap", .Fill, px(16.0))
-                        recent(mut v, s, inner)
-                        v.spacer("before", .Fill, px(36.0))
-                        for shelf in s.shelves { draw_shelf(mut v, s, shelf, inner) }
-                        v.spacer("end", .Fill, px(48.0))
-                    } else {
+                    if !s.panel.is_empty() {
+                        panel(mut v, s, inner)
+                    } else if s.connected && s.live.view == "track" && s.live.shelves.is_empty() {
+                        now_panel(mut v, s, inner)
+                    } else if !s.connected && !s.query.trim().is_empty() {
                         let q = std.text.lower(s.query.trim())
                         let results = [c.clone() for c in s.library if std.text.lower(c.name).contains(q)]
                         if results.is_empty() {
                             line(mut v, "none", "No matches in your library", .Fill, type_of(16.0, REGULAR, DIM))
                         } else {
-                            draw_shelf(mut v, s, Shelf { name: "Your library", cards: results }, inner, true)
+                            draw_shelf(mut v, s, Shelf { name: "Your library", cards: results }, inner)
                         }
+                    } else {
+                        browse(mut v, s, inner)
                     }
                 }
             }
@@ -40,48 +38,95 @@ fn home(mut v: ui.View<Msg>, s: State, width: f32) {
     }
 }
 
+fn browse(mut v: ui.View<Msg>, s: State, width: f32) {
+    let on_home = !s.connected || s.live.view == "home" || s.live.view.is_empty()
+    let title = if on_home { "Good evening" }
+        else if !s.live.heading.is_empty() { s.live.heading }
+        else if s.live.view == "library" { "Your library" }
+        else if s.live.view == "search" { "Search results" }
+        else { "YouTube Music" }
+    let font = if width < 360.0 { 42.0f32 } else { 53.0 }
+    v.text_box("hello", title, .Fill, px(60.0), v.style(card_type(title, font, TITLE, 0xffffff)))
+    v.describe_heading()
+    v.spacer("gap", .Fill, px(16.0))
+    if !s.error.is_empty() {
+        line(mut v, "message", s.error, .Fill, type_of(15.0, MEDIUM, TEXT))
+    }
+    let recent_cols: u64 = if width > 860.0 { 4 } else if width > 620.0 { 3 } else { 2 }
+    if on_home && !s.recent.is_empty() {
+        recent(mut v, s, width, recent_cols)
+        v.spacer("before", .Fill, px(36.0))
+    }
+    for i in 0..s.shelves.len() {
+        let shelf = s.shelves[i]
+        // The first live shelf also supplies the two compact rows above.
+        let first = if s.connected && on_home && i == 0 { std.num.min(s.recent.len(), 2 * recent_cols) } else { 0 }
+        if shelf.cards.len() <= first { continue }
+        v.col_ix(i, ui.Box {}) { v =>
+            draw_shelf(mut v, s, shelf, width, title, first)
+        }
+    }
+    if s.shelves.is_empty() && (!on_home || s.recent.is_empty()) && s.error.is_empty() {
+        if s.live.view == "library" && !s.library.is_empty() {
+            draw_shelf(mut v, s, Shelf { name: "Your library", cards: s.library.clone() }, width, "Your library")
+        } else {
+            let empty = if s.live.view == "search" { "No results" } else { "Nothing here yet" }
+            line(mut v, "none", empty, .Fill, type_of(16.0, REGULAR, DIM))
+        }
+    }
+    v.spacer("end", .Fill, px(48.0))
+}
+
 fn toolbar(mut v: ui.View<Msg>, s: State, width: f32) {
     let narrow = width < 440.0
-    let w = if narrow { width - 32.0 } else { std.f32.min(width - 208.0, 540.0) }
+    let w = if narrow { width - 108.0 } else { std.f32.min(width - 208.0, 540.0) }
     v.row("top", ui.Box { h: px(56.0), align: .Center, pad: ui.Insets.xy(if narrow { 16.0 } else { 20.0 }, 0.0) }) { v =>
         if !narrow {
             icon(mut v, s, "back", 32.0, 19.0)
+            if !s.panel.is_empty() || !s.connected { v.on_click(.Home) } else { v.on_click(.Command("back", "")) }
             icon(mut v, s, "forward", 36.0, 19.0)
+            if s.connected { v.on_click(.Command("forward", "")) }
             v.space()
         }
         let field = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.42)), border_w: 1.0, border: .Some(ink(0xffffff, 0.0025)) })
         v.row("ask", ui.Box { w: px(w), h: px(38.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0), style: field }) { v =>
             icon(mut v, s, "search", 18.0, 15.0)
+            if s.query.trim().is_empty() { v.on_click(.Search) } else { v.on_click(.Submit) }
             let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), border_w: 0.0, pad: ui.Insets.xy(0.0, 7.0), font: ui.Font.sized(15.5, MEDIUM) })
             v.field("q", "Search", s.query, ui.FieldSpec { h: px(34.0), style: st }) { move q => .Query(move q) }
+            v.on_key(.Enter, ui.Mods {}, .Submit)
             if !s.query.is_empty() {
                 v.button_box("clear", "×", px(22.0), px(26.0), v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), ..type_of(18.0, REGULAR, DIM) }), .Home)
             } else if !narrow {
                 v.text("key", if std.os.macos() { "⌘L" } else { "Ctrl+L" }, v.style(type_of(13.0, MEDIUM, 0xa3989a)))
             }
         }
-        if !narrow {
-            v.space()
-            v.row("keys", ui.Box { w: px(68.0), justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-                v.text("cmd", "⌘", v.style(type_of(16.0, HALF, DIM)))
-            }
+        v.space()
+        let account = if s.connected && !s.live.account.is_empty() { "Account" } else { "Sign in" }
+        let style = v.style(ui.Style {
+            corners: .Capsule, bg: .Some(ink(0xffffff, 0.022)), hover_bg: .Some(ink(0xffffff, 0.06))
+        })
+        v.row("account", ui.Box { w: px(68.0), h: px(34.0), align: .Center, justify: .Center, style }) { v =>
+            v.on_click(.Panel("account"))
+            let text = v.style(ui.Style { font: ui.Font.aligned(14.0, HALF, .Center), color: .Some(ink(TEXT)) })
+            v.text_box("label", account, px(62.0), px(20.0), text)
         }
     }
 }
 
-fn recent(mut v: ui.View<Msg>, s: State, width: f32) {
-    let n: u64 = if width > 860.0 { 4 } else if width > 620.0 { 3 } else { 2 }
+priv fn recent(mut v: ui.View<Msg>, s: State, width: f32, n: u64) {
     let gap: f32 = if width < 360.0 { 8.0 } else { 12.0 }
     let w = (width + gap) / n.to_f32() - gap
     let size: f32 = if w < 180.0 { 44.0 } else { 64.0 }
-    let st = v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(ink(0xffffff, 0.0064)) })
+    let st = v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(ink(0xffffff, 0.0064)), hover_bg: .Some(ink(0xffffff, 0.03)) })
     v.col("recent", ui.Box { gap }) { v =>
-        for i in 0u64..2 {
+        for i in 0u64..std.num.min(2, (s.recent.len() + n - 1) / n) {
             v.row_ix(i, ui.Box { h: px(size), gap }) { v =>
                 for j in i * n..std.num.min(s.recent.len(), (i + 1) * n) {
                     let c = s.recent[j]
                     let active = c.playing
                     v.row_ix(j, ui.Box { w: px(w), h: px(size), gap, align: .Center, style: st, pad: ui.Insets { right: 8.0 } }) { v =>
+                        v.on_click(.Open(c.clone()))
                         cover(mut v, s, c.cover, size, 0.0)
                         line(mut v, "name", c.name, .Fill, card_type(c.name, if w < 180.0 { 13.0 } else { 16.0 }, MEDIUM, if active { BRIGHT } else { TEXT }))
                         if active && w > 170.0 { icon(mut v, s, "wave", 24.0, 14.0) }
@@ -92,17 +137,19 @@ fn recent(mut v: ui.View<Msg>, s: State, width: f32) {
     }
 }
 
-fn draw_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32, all: bool = false) {
+priv fn draw_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32, heading: str = "", first: u64 = 0) {
     let gap: f32 = if width < 360.0 { 12.0 } else { 20.0 }
     let cols = std.num.max(((width + gap) / 196.0).to_u64(), 2)
     let size = (width + gap) / cols.to_f32() - gap
-    let n = if all { shelf.cards.len() } else { std.num.min(cols, shelf.cards.len()) }
+    let n = if s.connected || !s.query.trim().is_empty() { shelf.cards.len() } else { std.num.min(cols, shelf.cards.len()) }
     v.col(shelf.name, ui.Box {}) { v =>
-        v.col("title", ui.Box { h: px(62.0), justify: .End, pad: ui.Insets { bottom: 14.0 } }) { v =>
-            line(mut v, "text", shelf.name, .Fill, type_of(23.0, HALF, TEXT))
-            v.describe_heading()
+        if shelf.name != heading && !shelf.name.is_empty() {
+            v.col("title", ui.Box { h: px(62.0), justify: .End, pad: ui.Insets { bottom: 14.0 } }) { v =>
+                line(mut v, "text", shelf.name, .Fill, card_type(shelf.name, 23.0, HALF, TEXT))
+                v.describe_heading()
+            }
         }
-        let i: u64 = 0
+        let i = first
         while i < n {
             v.row_ix(i, ui.Box { h: px(size + 74.0), gap }) { v =>
                 for j in i..std.num.min(i + cols, n) {
@@ -110,6 +157,7 @@ fn draw_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32, all: bool
                     let artist = c.kind == .Artists
                     let align: ui.TextAlign = if artist { .Center } else { .Left }
                     v.col_ix(j, ui.Box { w: px(size) }) { v =>
+                        v.on_click(.Open(c.clone()))
                         cover(mut v, s, c.cover, size, if artist { size * 0.5 } else { 8.0 })
                         v.spacer("gap", .Fill, px(9.0))
                         v.text_box("name", c.name, .Fill, px(20.0), v.style(ui.Style { text_align: .Some(align), ..card_type(c.name, 16.0, MEDIUM, TEXT) }))

@@ -1,0 +1,32 @@
+namespace bloodymusic
+
+test "a playback update accepts partial metadata and only usable YouTube Music links" {
+    let data = parse_live(r#"{
+        "duration": 130.5, "position": 200, "volume": -2, "videoId": "a1",
+        "queue": [
+            {"title":"Safe", "url":"https://music.youtube.com/watch?v=a1"},
+            {"title":"Other host", "url":"https://music.youtube.com.example.org/watch?v=a1"},
+            {"title":"Plain HTTP", "url":"http://music.youtube.com/watch?v=a1"}
+        ]
+    }"#)
+    assert data is .Some(d) && d.queue.len() == 1 && d.queue[0].title == "Safe"
+    assert data is .Some(d) && d.videoId == "a1" && d.position == 130.5 && d.volume == 0.0
+    assert parse_live(r#"{"duration": "wrong type"}"#) is .None
+}
+
+test "library order survives navigation but another account gets a clean sidebar" {
+    let s = demo()
+    let z = Item { title: "Zulu", kind: "album", url: "https://music.youtube.com/browse/z" }
+    let a = Item { title: "alpha", kind: "artist", url: "https://music.youtube.com/channel/a" }
+    apply_live(mut s, Live { account: "First", library: [z.clone(), a], shelves: [LiveShelf { name: "Albums", cards: [z] }] })
+    assert s.connected && s.recent.len() == 1 && s.recent[0].kind == .Albums
+    s.alphabetical = true
+    apply_live(mut s, Live { account: "First", view: "search" })
+    assert s.library.len() == 2 && s.library[0].name == "alpha"
+    assert s.recent.is_empty()
+    s.alphabetical = false
+    sort_library(mut s)
+    assert s.library[0].name == "Zulu"
+    apply_live(mut s, Live { account: "Second", view: "search" })
+    assert s.library.is_empty()
+}

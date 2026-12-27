@@ -6,4 +6,10 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "svg", source: .Blood }
     ]
+    ffi: Ffi {
+        symbols: ["bm_*"]
+        common: Link { c_sources: ["native/bridge.c", "native/browse.c"], c_flags: ["-std=c23"] }
+        linux: Link { libs: ["pthread"] }
+        windows: Link { libs: ["ws2_32", "bcrypt", "shell32"] }
+    }
 }

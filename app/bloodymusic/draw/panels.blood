@@ -1,0 +1,172 @@
+namespace bloodymusic
+
+fn panel(mut v: ui.View<Msg>, s: State, width: f32) {
+    let heading = if s.panel == "account" { "Account" } else if s.panel == "queue" { "Queue" } else { "Now Playing" }
+    let size: f32 = if width < 320.0 { 34.0 } else if width < 480.0 { 42.0 } else { 53.0 }
+    v.col(s.panel, ui.Box { gap: 20.0 }) { v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { v =>
+            line(mut v, "title", heading, .Fill, type_of(size, TITLE, TEXT))
+            v.describe_heading()
+            panel_button(mut v, "close", "Close", false, .Home)
+        }
+        if !s.error.is_empty() {
+            v.text_box("error", s.error, .Fill, .Hug, v.style(card_type(s.error, 15.0, MEDIUM, 0xff969e)))
+        }
+        if s.panel == "account" {
+            account_panel(mut v, s, width)
+        } else if !s.connected {
+            v.text("offline", "Connect YouTube Music to see what's playing.", v.style(type_of(16.0, REGULAR, DIM)))
+            panel_button(mut v, "account", "Account", true, .Panel("account"))
+        } else if s.panel == "queue" {
+            queue_panel(mut v, s)
+        } else if s.live.title.is_empty() {
+            v.text("empty", "Nothing is playing.", v.style(type_of(17.0, MEDIUM, DIM)))
+            panel_button(mut v, "queue", "View queue", false, .Panel("queue"))
+        } else {
+            now_panel(mut v, s, width)
+        }
+    }
+}
+
+priv fn panel_button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        corners: .Capsule,
+        bg: .Some(ink(if primary { TEXT } else { 0x302729 })),
+        hover_bg: .Some(ink(if primary { 0xffffff } else { 0x473b3d }))
+    })
+    v.row(key, ui.Box { w: .Hug, h: px(38.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, style }) { v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.text("label", label, v.style(type_of(14.0, HALF, if primary { BACK } else { TEXT })))
+    }
+}
+
+priv fn account_panel(mut v: ui.View<Msg>, s: State, width: f32) {
+    let guest = s.live.account.is_empty()
+    let pad: f32 = if width < 380.0 { 14.0 } else { 24.0 }
+    let style = v.style(ui.Style { radius: 14.0, bg: .Some(ink(0x181214)), border_w: 1.0, border: .Some(ink(0x392b2e)) })
+    v.col("music", ui.Box { max_w: 620.0, pad: ui.Insets.all(pad), gap: 18.0, style }) { v =>
+        v.row("service", ui.Box { align: .Center, gap: 12.0 }) { v =>
+            icon(mut v, s, "wave", 28.0, 24.0)
+            v.col("identity", ui.Box { gap: 2.0 }) { v =>
+                line(mut v, "service", "YouTube Music", .Fill, type_of(20.0, HALF, TEXT))
+                if s.connected {
+                    let name = if guest { "Guest" } else { s.live.account }
+                    v.text_box("name", name, .Fill, .Hug, v.style(card_type(name, 15.0, MEDIUM, DIM)))
+                }
+            }
+        }
+        if !s.connected {
+            if s.connecting {
+                if !s.code.is_empty() {
+                    line(mut v, "code", s.code, .Fill, type_of(32.0, HALF, TEXT))
+                    v.text_box("confirm", "Approve the connection in the YouTube Music tab only if the code matches. Then sign in and return here.", .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
+                } else {
+                    v.text("waiting", "Waiting for the extension…", v.style(type_of(15.0, REGULAR, DIM)))
+                }
+            } else {
+                v.col("setup", ui.Box { gap: 14.0 }) { v =>
+                    setup_step(mut v, "1", "Install the extension once", "In Chrome or Edge, open Extensions, turn on Developer mode and choose Load unpacked. Select the extension folder.")
+                    panel_button(mut v, "folder", "Open extension folder", false, .Command("folder", ""))
+                    setup_step(mut v, "2", "Connect this computer", "Connect opens YouTube Music in your default browser. Approve only if the codes match.")
+                    setup_step(mut v, "3", "Sign in or create an account", "Use Google in the YouTube Music tab. Keep that tab open when you return here.")
+                }
+            }
+            v.row("actions", ui.Box { gap: 8.0 }) { v =>
+                panel_button(mut v, "connect", if s.connecting { "Try again" } else { "Connect" }, true, .Connect)
+                if s.connecting { panel_button(mut v, "cancel", "Cancel", false, .Disconnect) }
+            }
+        } else {
+            if guest {
+                v.text_box("hint", "Sign in on the YouTube Music tab, then return here. We’ll detect your account automatically.", .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
+                v.row("actions", ui.Box { gap: 8.0 }) { v =>
+                    panel_button(mut v, "signin", "Sign in", true, .Command("signin", ""))
+                    panel_button(mut v, "check", "Check sign-in", false, .Command("refresh", ""))
+                }
+            }
+            v.row("pairing", ui.Box { gap: 8.0 }) { v =>
+                if !guest { panel_button(mut v, "refresh", "Refresh", true, .Command("refresh", "")) }
+                panel_button(mut v, "disconnect", "Disconnect", false, .Disconnect)
+            }
+        }
+    }
+}
+
+priv fn setup_step(mut v: ui.View<Msg>, number: str, title: str, text: str) {
+    v.row(number, ui.Box { gap: 12.0 }) { v =>
+        let badge = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x39151c)) })
+        v.col("badge", ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center, style: badge }) { v =>
+            v.text("number", number, v.style(type_of(14.0, HALF, 0xff788a)))
+        }
+        v.col("step", ui.Box { gap: 4.0, pad: ui.Insets { top: 3.0 } }) { v =>
+            v.text_box("title", title, .Fill, .Hug, v.style(type_of(16.0, HALF, TEXT)))
+            v.text_box("body", text, .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
+        }
+    }
+}
+
+priv fn queue_panel(mut v: ui.View<Msg>, s: State) {
+    if s.live.queue.is_empty() {
+        v.text("empty", "Your queue is empty.", v.style(type_of(16.0, REGULAR, DIM)))
+        if !s.live.title.is_empty() { panel_button(mut v, "now", "Now Playing", false, .Panel("now")) }
+        return
+    }
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ink(0x2a2022)) })
+    let current = v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x301519)), hover_bg: .Some(ink(0x411d23)) })
+    let video = "?v=${s.live.videoId}"
+    v.col("tracks", ui.Box { gap: 2.0 }) { v =>
+        for i in 0..s.live.queue.len() {
+            let item = s.live.queue[i]
+            let active = !s.live.videoId.is_empty() && item.url.ends_with(video)
+            v.row_ix(i, ui.Box { h: px(64.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: if active { current } else { row } }) { v =>
+                if active {
+                    v.on_click(.Panel("now"))
+                    v.describe(ui.SELECTED, item.title)
+                } else if !item.url.is_empty() {
+                    v.on_click(.Command("open", item.url.clone()))
+                    v.describe(0, item.title)
+                }
+                panel_cover(mut v, s, item.cover, 44.0)
+                v.col("song", ui.Box { gap: 1.0 }) { v =>
+                    line(mut v, "title", item.title, .Fill, card_type(item.title, 15.0, MEDIUM, if active { BRIGHT } else { TEXT }))
+                    if !item.subtitle.is_empty() {
+                        line(mut v, "subtitle", item.subtitle, .Fill, card_type(item.subtitle, 14.0, REGULAR, DIM))
+                    }
+                }
+                if active { icon(mut v, s, if s.live.playing { "wave" } else { "now" }, 24.0, 16.0) }
+            }
+        }
+    }
+}
+
+priv fn panel_cover(mut v: ui.View<Msg>, s: State, key: str, size: f32) {
+    cover(mut v, s, key, size, if size > 100.0 { 12.0 } else { 6.0 })
+}
+
+fn now_panel(mut v: ui.View<Msg>, s: State, width: f32) {
+    if width < 560.0 {
+        v.col("track", ui.Box { align: .Center, gap: 20.0 }) { v =>
+            panel_cover(mut v, s, s.live.cover, std.f32.min(width, 340.0))
+            track_info(mut v, s, true)
+        }
+    } else {
+        v.row("track", ui.Box { align: .Center, gap: 32.0 }) { v =>
+            panel_cover(mut v, s, s.live.cover, std.f32.min(width * 0.46, 420.0))
+            track_info(mut v, s, false)
+        }
+    }
+}
+
+priv fn track_info(mut v: ui.View<Msg>, s: State, centered: bool) {
+    let align: ui.TextAlign = if centered { .Center } else { .Left }
+    v.col("info", ui.Box { gap: 6.0 }) { v =>
+        let title = card_type(s.live.title, if centered { 24.0 } else { 30.0 }, HALF, TEXT)
+        v.text_box("title", s.live.title, .Fill, .Hug, v.style(ui.Style { text_align: .Some(align), ..title }))
+        let artist = card_type(s.live.artist, 17.0, REGULAR, DIM)
+        v.text_box("artist", s.live.artist, .Fill, .Hug, v.style(ui.Style { text_align: .Some(align), ..artist }))
+        v.row("controls", ui.Box { justify: if centered { .Center } else { .Start }, gap: 10.0, pad: ui.Insets { top: 16.0 } }) { v =>
+            panel_button(mut v, "toggle", if s.live.playing { "Pause" } else { "Play" }, true, .Command("toggle", ""))
+            panel_button(mut v, "queue", "View queue", false, .Panel("queue"))
+        }
+    }
+}

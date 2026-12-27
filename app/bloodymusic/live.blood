@@ -1,0 +1,124 @@
+namespace bloodymusic
+
+@derive(std.Json)
+struct Item {
+    title: str = ""
+    subtitle: str = ""
+    cover: str = ""
+    url: str = ""
+    kind: str = "track"
+}
+
+@derive(std.Json)
+struct LiveShelf {
+    name: str = ""
+    cards: Vec<Item> = []
+}
+
+@derive(std.Json)
+struct Live {
+    account: str = ""
+    view: str = "home"
+    heading: str = ""
+    library: Vec<Item> = []
+    shelves: Vec<LiveShelf> = []
+    queue: Vec<Item> = []
+    title: str = ""
+    artist: str = ""
+    cover: str = ""
+    videoId: str = ""
+    playing: bool = false
+    position: f64 = 0.0
+    duration: f64 = 0.0
+    volume: f64 = 0.0
+    liked: bool = false
+    shuffle: bool = false
+    repeat: str = ""
+    artKey: str = ""
+    artData: str = ""
+    error: str = ""
+}
+
+fn music_url(url: str) -> bool {
+    if url.len > 4096 || !url.starts_with("https://music.youtube.com/") { return false }
+    for ch in url.chars() {
+        if ch <= ' ' || ch == '\\' || ch == 127 { return false }
+    }
+    true
+}
+
+priv fn limit_items(mut items: Vec<Item>, limit: u64) {
+    if items.len() > limit { items.truncate(limit) }
+    items.retain(|item: Item| -> bool {
+        !item.title.trim().is_empty() && item.title.len <= 1024 && item.subtitle.len <= 2048 && music_url(item.url)
+    })
+}
+
+fn parse_live(bytes: [u8]) -> Option<Live> {
+    if bytes.len > 512 * 1024 { return .None }
+    let data = std.json.decode_bytes<Live>(bytes) catch { std.json.Bad { .. } => return .None }
+    if data.account.len > 512 || data.view.len > 64 || data.title.len > 1024 || data.artist.len > 2048 ||
+        data.heading.len > 1024 || data.error.len > 1024 || data.videoId.len > 128 ||
+        data.artKey.len > 4096 || data.artData.len > 96 * 1024 { return .None }
+    // Mirror the extension's bounds before expanding the snapshot into UI nodes.
+    limit_items(mut data.library, 80)
+    limit_items(mut data.queue, 80)
+    if data.shelves.len() > 10 { data.shelves.truncate(10) }
+    for i in 0..data.shelves.len() {
+        limit_items(mut data.shelves[i].cards, 30)
+    }
+    data.shelves.retain(|row: LiveShelf| -> bool { !row.cards.is_empty() && row.name.len <= 512 })
+    data.duration = std.f64.clamp(data.duration, 0.0, 604800.0)
+    data.position = std.f64.clamp(data.position, 0.0, data.duration)
+    data.volume = std.f64.clamp(data.volume, 0.0, 100.0)
+    .Some(move data)
+}
+
+priv fn live_card(item: Item, video: str) -> Card {
+    let kind: Kind = match item.kind {
+        "artist" => .Artists
+        "album" => .Albums
+        "podcast" => .Podcasts
+        "playlist" => .Playlists
+        _ => .All
+    }
+    let playing = !video.is_empty() && (item.url.contains("?v=$video") || item.url.contains("&v=$video"))
+    let cover = if item.cover.starts_with("https://") && item.cover.len <= 4096 { item.cover.clone() } else { "placeholder" }
+    Card { name: item.title.clone(), note: item.subtitle.clone(), url: item.url.clone(), cover, kind, playing }
+}
+
+fn sort_library(mut s: State) {
+    if s.connected {
+        s.library = [live_card(item, s.live.videoId) for item in s.live.library]
+    } else {
+        s.library = demo().library
+    }
+    if s.alphabetical {
+        s.library.sort_by_key(|c: Card| -> str { std.text.lower(c.name) })
+    }
+}
+
+fn apply_live(mut s: State, move data: Live) {
+    // The site can hide its sidebar on a search or album page. Never carry it across accounts.
+    if data.library.is_empty() {
+        if data.view == "library" {
+            for row in data.shelves { data.library.append_cloned(row.cards) }
+        } else if s.connected && data.account == s.live.account {
+            data.library = s.live.library.clone()
+        }
+    }
+    s.live = move data
+    s.connected = true
+    s.connecting = false
+    s.error = s.live.error.clone()
+    sort_library(mut s)
+    s.shelves = [Shelf {
+        name: row.name.clone(),
+        cards: [live_card(item, s.live.videoId) for item in row.cards],
+    } for row in s.live.shelves]
+    s.recent.clear()
+    if s.live.view == "home" && !s.shelves.is_empty() {
+        let first = s.shelves[0].cards
+        s.recent = [first[i].clone() for i in 0..std.num.min(first.len(), 8)]
+    }
+}

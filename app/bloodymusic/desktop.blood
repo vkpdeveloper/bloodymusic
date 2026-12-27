@@ -1,0 +1,146 @@
+namespace bloodymusic
+
+extern service Desktop {
+    fn prepare() = "bm_prepare"
+    fn folder() -> u64 = "bm_folder"
+    fn start(mut out: [u8]) -> u64 = "bm_start"
+    fn browse(pair: [u8]) -> u64 = "bm_browse"
+    fn read(mut out: [u8]) -> u64 = "bm_read"
+    fn send(json: [u8]) -> u64 = "bm_send"
+    fn stop() = "bm_stop"
+}
+
+struct Session {
+    seen: u64 = 0
+    artwork: Vec<str> = []
+}
+
+priv fn remove_art(mut sh: ui.Window, mut s: State, key: str) needs { ui.WindowHost } {
+    if s.images.remove(key) is .Some(id) { sh.release_image(id) }
+}
+
+priv fn clear_art(mut sh: ui.Window, mut s: State, mut session: Session) needs { ui.WindowHost } {
+    for key in session.artwork { remove_art(mut sh, mut s, key) }
+    session.artwork.clear()
+}
+
+fn receive_art(mut sh: ui.Window, mut s: State, mut session: Session, key: str, data: str) needs { ui.WindowHost } {
+    if !key.starts_with("https://") || data.is_empty() || s.images.contains(key) { return }
+    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? return
+    let img = image.decode(bytes, image.Caps { max_pixels: 256 * 256 }) ?? return
+    if session.artwork.len() >= 128 {
+        let old = session.artwork.remove(0) ?? return
+        remove_art(mut sh, mut s, old)
+    }
+    let id = sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+    if !id.is_none() {
+        let _ = s.images.insert(key.clone(), id)
+        session.artwork.push(key.clone())
+    }
+}
+
+priv fn connect(mut s: State) needs { Desktop } {
+    Desktop.stop()
+    s.error = ""
+    s.code = ""
+    s.connecting = false
+    s.panel = "account"
+    let pair: [u8; 80] = [0; 80]
+    let n = Desktop.start(mut pair)
+    if n < 66 || n > 70 {
+        s.error = "Could not start the local connection. Try again."
+        return
+    }
+    if Desktop.browse(pair[0..n]) == 0 {
+        Desktop.stop()
+        s.error = "Could not open your default browser."
+        return
+    }
+    s.code = std.text.from_utf8_lossy(pair[n - 64..n - 58])
+    s.connecting = true
+}
+
+priv fn disconnect(mut sh: ui.Window, mut s: State, mut session: Session) needs { Desktop, ui.WindowHost } {
+    Desktop.stop()
+    clear_art(mut sh, mut s, mut session)
+    let sample = demo()
+    sample.images = std.mem.take(mut s.images)
+    sample.collapsed = s.collapsed
+    s = move sample
+}
+
+priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer: [u8]) -> bool needs { Desktop, ui.WindowHost, std.sys.Clock } {
+    let changed = !s.pending.is_empty()
+    let now = std.sys.Clock.now()
+    if changed {
+        let commands = std.mem.take(mut s.pending)
+        for command in commands {
+            match command.action {
+                "folder" => {
+                    if Desktop.folder() == 0 { s.error = "Could not open the extension folder." }
+                }
+                "connect" => {
+                    connect(mut s)
+                    session.seen = now
+                }
+                "disconnect" => {
+                    disconnect(mut sh, mut s, mut session)
+                    return true
+                }
+                _ => {
+                    if Desktop.send(std.json.encode(command)) == 0 {
+                        s.error = "Could not send the command. Reconnect YouTube Music."
+                    }
+                }
+            }
+        }
+    }
+    if !s.connected && !s.connecting { return changed }
+    let count = Desktop.read(mut buffer)
+    if count > 0 && count <= buffer.len {
+        if parse_live(buffer[0..count]) is .Some(data) {
+            if s.live.account != data.account { clear_art(mut sh, mut s, mut session) }
+            receive_art(mut sh, mut s, mut session, data.artKey, data.artData)
+            data.artData = ""
+            if s.panel == "account" && !data.account.is_empty() && s.live.account != data.account {
+                s.panel = ""
+            }
+            s.code = ""
+            session.seen = now
+            apply_live(mut s, move data)
+        } else {
+            s.error = "The extension sent an unreadable update."
+        }
+        return true
+    }
+    // A tab can be away from the music page for several minutes during Google sign-in.
+    if now > session.seen + 300_000_000_000 {
+        disconnect(mut sh, mut s, mut session)
+        s.panel = "account"
+        s.error = "The connection expired. Connect the tab again."
+        return true
+    }
+    if s.connected && now > session.seen + 15_000_000_000 && s.error.is_empty() {
+        s.error = "Waiting for the YouTube Music tab."
+        return true
+    }
+    changed
+}
+
+fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State) needs { ui.WindowHost, Desktop, std.sys.Clock } {
+    let session = Session {}
+    defer Desktop.stop()
+    let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let storage = std.buf.filled<u8>(524288, 0)
+    loop {
+        let buffer = std.buf.slice_mut<u8>(mut storage, 0, 524288)
+        if update(mut sh, mut s, mut session, mut buffer) { scene.invalidate() }
+        let kind = scene.step_host_with(s, mut sh, draw)
+        let active = scene.wants_frame()
+        if !(kind is .Idle) || sh.has_pending_submit() {
+            let _ = sh.present(mut scene, kind, active)
+        }
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !sh.poll_inputs_with(if active { 16 } else { 100 }, mut into, mut scene, mut s, ui.OutlineText {}, draw, on) { break }
+    }
+}

@@ -7,6 +7,7 @@ struct Card {
     name: str
     cover: str
     note: str = ""
+    url: str = ""
     kind: Kind = .Playlists
     pinned: bool = false
     playing: bool = false
@@ -14,6 +15,9 @@ struct Card {
 }
 
 struct Shelf { name: str, cards: Vec<Card> }
+
+@derive(std.Json)
+struct Command { action: str, value: str = "" }
 
 struct State {
     library: Vec<Card>
@@ -23,20 +27,83 @@ struct State {
     filter: Kind = .All
     query: str = ""
     collapsed: bool = false
+    alphabetical: bool = false
+    panel: str = ""
+    error: str = ""
+    connected: bool = false
+    connecting: bool = false
+    code: str = ""
+    live: Live = Live {}
+    pending: Vec<Command> = []
 }
 
-enum Msg { Home, Search, Query(str), ToggleLibrary, Filter(Kind) }
+enum Msg {
+    Home, Search, Query(str), Submit, ToggleLibrary, Filter(Kind), ToggleSort
+    Panel(str), Connect, Disconnect, Command(str, str), Open(Card)
+}
+
+fn request(mut s: State, action: str, value: str = "") {
+    if !s.connected && action != "connect" && action != "disconnect" && action != "folder" {
+        s.panel = "account"
+        return
+    }
+    if s.pending.len() < 32 {
+        s.pending.push(Command { action: action.clone(), value: value.clone() })
+    }
+}
 
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .Home => {
+            if s.connected && s.panel.is_empty() { request(mut s, "home") }
+            s.panel = ""
             s.query = ""
             cmds.focus(ui.Id.none())
         }
-        .Search => cmds.focus(ui.key("window").child("up").child("main").child("top").child("ask").child("q"))
-        .Query(q) => s.query = move q
+        .Search => {
+            s.panel = ""
+            cmds.focus(ui.key("window").child("up").child("main").child("top").child("ask").child("q"))
+        }
+        .Query(q) => {
+            s.panel = ""
+            s.query = move q
+        }
+        .Submit => {
+            if !s.query.trim().is_empty() {
+                let query = s.query.trim().clone()
+                if music_url(query) {
+                    request(mut s, "open", query)
+                } else {
+                    request(mut s, "search", query)
+                }
+                cmds.focus(ui.Id.none())
+            }
+        }
         .ToggleLibrary => s.collapsed = !s.collapsed
         .Filter(k) => s.filter = if s.filter == k { .All } else { k }
+        .ToggleSort => {
+            s.alphabetical = !s.alphabetical
+            sort_library(mut s)
+        }
+        .Panel(p) => {
+            s.panel = if s.panel == p { "" } else { move p }
+            cmds.focus(ui.Id.none())
+        }
+        .Connect => request(mut s, "connect")
+        .Disconnect => request(mut s, "disconnect")
+        .Command(action, value) => {
+            if action == "library" || action == "open" || action == "back" || action == "forward" {
+                s.panel = ""
+                s.query = ""
+            }
+            request(mut s, action, value)
+        }
+        .Open(card) => {
+            s.query = ""
+            s.panel = ""
+            if card.url.is_empty() { request(mut s, "search", card.name) }
+            else { request(mut s, "open", card.url) }
+        }
     }
     move cmds
 }

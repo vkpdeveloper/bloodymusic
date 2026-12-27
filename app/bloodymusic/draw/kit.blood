@@ -43,6 +43,10 @@ fn cover(mut v: ui.View<Msg>, s: State, name: str, size: f32, radius: f32) {
             let wash = ui.Gradient { from: ink(BRIGHT), to: ink(0x4a0612), vertical: true }
             v.rect("wash", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(wash) }) })
             icon(mut v, s, name, size, size * 0.42)
+        } else if !s.images.contains(name) {
+            let wash = ui.Gradient { from: ink(0x58222b), to: ink(0x281a21), vertical: true }
+            v.rect("wash", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(wash) }) })
+            icon(mut v, s, "wave", size, size * 0.34)
         } else {
             icon(mut v, s, name, size, if name == "folder" { size * 0.55 } else { size })
         }
@@ -55,6 +59,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
         v.key(.Escape, ui.Mods {}, .Home)
         v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .Search)
+        v.key(.Char { ch: 'j' }, ui.Mods { cmd: true }, .Panel("queue"))
         v.row("up", ui.Box { h: .Fill }) { v =>
             sidebar(mut v, s, side)
             home(mut v, s, w - side)
