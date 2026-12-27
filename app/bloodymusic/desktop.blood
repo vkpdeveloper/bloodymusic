@@ -43,7 +43,6 @@ fn receive_art(mut sh: ui.Window, mut s: State, mut session: Session, key: str, 
 priv fn connect(mut s: State) needs { Desktop } {
     Desktop.stop()
     s.error = ""
-    s.code = ""
     s.connecting = false
     s.panel = "account"
     let pair: [u8; 80] = [0; 80]
@@ -57,7 +56,6 @@ priv fn connect(mut s: State) needs { Desktop } {
         s.error = "Could not open your default browser."
         return
     }
-    s.code = std.text.from_utf8_lossy(pair[n - 64..n - 58])
     s.connecting = true
 }
 
@@ -67,7 +65,6 @@ priv fn disconnect(mut sh: ui.Window, mut s: State, mut session: Session) needs 
     let sample = demo()
     sample.images = std.mem.take(mut s.images)
     sample.collapsed = s.collapsed
-    sample.bridge = s.bridge
     s = move sample
 }
 
@@ -77,15 +74,17 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
     if changed {
         let commands = std.mem.take(mut s.pending)
         for command in commands {
-            if !s.bridge && !s.connected {
-                s.error = ""
-                if Desktop.website(std.bytes.of_str(command.action), std.bytes.of_str(command.value)) == 0 {
-                    s.error = "Could not open YouTube Music in your browser."
-                    s.panel = "menu"
-                }
-                continue
-            }
             match command.action {
+                "copy" => {
+                    if music_url(command.value) && !ui.engine.host_clipboard_write(sh.host_handle(), command.value) {
+                        s.error = "Could not copy the link."
+                    }
+                }
+                "website" => {
+                    if Desktop.website(std.bytes.of_str("open"), std.bytes.of_str(command.value)) == 0 {
+                        s.error = "Could not open YouTube Music."
+                    }
+                }
                 "folder" => {
                     if Desktop.folder() == 0 { s.error = "Could not open the extension folder." }
                 }
@@ -115,9 +114,12 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
             if s.panel == "account" && !data.account.is_empty() && s.live.account != data.account {
                 s.panel = ""
             }
-            s.code = ""
             session.seen = now
             apply_live(mut s, move data)
+            if std.mem.take(mut s.after_connect) is .Some(intent) {
+                s.panel = ""
+                request(mut s, intent.action, intent.value)
+            }
         } else {
             s.error = "The extension sent an unreadable update."
         }

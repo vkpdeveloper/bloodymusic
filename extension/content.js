@@ -8,6 +8,7 @@
   let channel;
   let retry;
   let error = "";
+  let suggestionQuery = "";
 
   function encode(snapshot) {
     // An oversized top-level field makes the desktop decoder reject the whole update.
@@ -36,6 +37,10 @@
     error = "";
     try {
       const data = { ...globalThis.bloodyPlayer.snapshot(), ...globalThis.bloodyCatalog.snapshot() };
+      if (suggestionQuery) {
+        data.suggestionQuery = suggestionQuery;
+        data.suggestions = globalThis.bloodySuggestions.items();
+      }
       const art = await globalThis.bloodyArt?.next(data).catch(() => null);
       return encode({ ...data, error: previousError, artKey: art?.key ?? "", artData: art?.data ?? "" });
     } catch {
@@ -43,8 +48,22 @@
     }
   }
 
-  function command(action, value) {
+  async function command(action, value) {
     try {
+      if (action === "suggest") {
+        suggestionQuery = globalThis.bloodySuggestions.query(value) ? value : "";
+        return;
+      }
+      if (suggestionQuery && ["open", "home", "search", "explore", "library", "signin"].includes(action)) {
+        suggestionQuery = "";
+        globalThis.bloodySuggestions.query("");
+      }
+      if (["add", "nextInQueue", "remove", "raise", "lower", "clearQueue"].includes(action)) {
+        if (!await globalThis.bloodyQueue.command(action, value)) {
+          error = "YouTube Music did not offer that queue action for this song.";
+        }
+        return;
+      }
       if (globalThis.bloodyPlayer.command(action, value)) return;
       if (globalThis.bloodyCatalog.command(action, value)) return;
     } catch {
@@ -67,7 +86,7 @@
     port.onMessage.addListener(async (message) => {
       if (channel !== port) return;
       if (message.type === "stop") disconnect();
-      if (message.type === "command") command(message.action, message.value);
+      if (message.type === "command") await command(message.action, message.value);
       if (message.type === "snapshot") {
         authorized = true;
         const body = await snapshot();
@@ -94,7 +113,7 @@
     const token = match[2];
     if (port < 1024 || port > 65535) return;
     const approved = window.confirm(
-      `Connect this tab to Bloody Music?\n\nOnly continue if your desktop app shows ${token.slice(0, 6)}.\n\n` +
+      `Connect this tab to Bloody Music?\n\nOnly approve if you just opened this tab from the Bloody Music desktop app.\n\n` +
       "The app can read your account name, music library and queue, and control playback in this tab."
     );
     if (approved) connect({ type: "pair", port, token });

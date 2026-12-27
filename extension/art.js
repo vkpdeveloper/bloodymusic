@@ -21,9 +21,10 @@
     }
   }
 
-  function* covers({ cover, shelves = [], library = [], queue = [] }) {
+  function* covers({ cover, suggestions = [], shelves = [], library = [], queue = [] }) {
     // Match the list limits in content.js and visit the front of each shelf first.
     yield cover;
+    for (const item of suggestions.slice(0, 9)) yield item.cover;
     const rows = shelves.slice(0, 10);
     for (const { cards } of rows) {
       for (const card of cards.slice(0, 5)) yield card.cover;

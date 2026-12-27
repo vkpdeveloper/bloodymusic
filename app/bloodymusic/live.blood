@@ -22,6 +22,8 @@ struct Live {
     heading: str = ""
     library: Vec<Item> = []
     shelves: Vec<LiveShelf> = []
+    suggestions: Vec<Item> = []
+    suggestionQuery: str = ""
     queue: Vec<Item> = []
     title: str = ""
     artist: str = ""
@@ -63,6 +65,8 @@ fn parse_live(bytes: [u8]) -> Option<Live> {
     // Mirror the extension's bounds before expanding the snapshot into UI nodes.
     limit_items(mut data.library, 80)
     limit_items(mut data.queue, 80)
+    limit_items(mut data.suggestions, 9)
+    if data.suggestionQuery.len > 2048 { data.suggestionQuery = "" }
     if data.shelves.len() > 10 { data.shelves.truncate(10) }
     for i in 0..data.shelves.len() {
         limit_items(mut data.shelves[i].cards, 30)
@@ -107,6 +111,12 @@ fn apply_live(mut s: State, move data: Live) {
             data.library = s.live.library.clone()
         }
     }
+    let suggestions_changed = data.suggestionQuery != s.live.suggestionQuery || data.suggestions.len() != s.live.suggestions.len()
+    if s.connected && s.live.account != data.account {
+        s.offsets = Map.new()
+        s.search_history.clear()
+        close_overlays(mut s)
+    }
     s.live = move data
     s.connected = true
     s.connecting = false
@@ -116,6 +126,11 @@ fn apply_live(mut s: State, move data: Live) {
         name: row.name.clone(),
         cards: [live_card(item, s.live.videoId) for item in row.cards],
     } for row in s.live.shelves]
+    if s.suggest && suggestions_changed {
+        let position = s.suggestion_index
+        refresh_suggestions(mut s)
+        s.suggestion_index = std.num.min(position, s.suggestions.len())
+    }
     s.recent.clear()
     if s.live.view == "home" && !s.shelves.is_empty() {
         let first = s.shelves[0].cards

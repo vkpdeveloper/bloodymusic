@@ -29,9 +29,25 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
             "waiting" => {
                 s.panel = "account"
                 s.connecting = true
-                s.code = "8ef211"
             }
-            "account" | "now" | "queue" | "menu" | "history" | "explore" | "library" | "related" => s.panel = args[4].clone()
+            "menu" => s.options = true
+            "suggest" => {
+                s.query = "Night"
+                s.search_history = ["Night drive", "Night music"]
+                s.suggest = true
+                refresh_suggestions(mut s)
+            }
+            "context" | "queueMenu" => {
+                if s.live.queue.is_empty() { return 1 }
+                s.context_card = .Some(live_card(s.live.queue[0], s.live.videoId))
+                s.context_x = w.to_f32() * 0.46
+                s.context_y = 244.0
+                if args[4] == "queueMenu" {
+                    s.in_queue = true
+                    s.panel = "queue"
+                }
+            }
+            "account" | "now" | "queue" | "history" | "explore" | "library" | "related" => s.panel = args[4].clone()
             _ => return 1
         }
     }

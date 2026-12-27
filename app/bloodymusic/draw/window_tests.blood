@@ -10,7 +10,7 @@ test "sidebar switches between Explore, Library and Home" {
     let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
-    let nav = ui.key("window").child("up").child("side").child("nav")
+    let nav = ui.key("root").child("window").child("up").child("side").child("nav")
     for page in ["explore", "home"] {
         step(mut scene, mut s, .Activate { id: nav.child(page) })
         if page == "home" { assert s.panel.is_empty() } else { assert s.panel == page }
@@ -25,11 +25,13 @@ test "search opens from the keyboard and Escape returns to Home" {
     let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
-    let page = ui.key("window").child("up").child("main").child("body").child("page").child("content")
+    let page = ui.key("root").child("window").child("up").child("main").child("body").child("page").child("content")
     step(mut scene, mut s, .Key { key: .Char { ch: 'l' }, mods: ui.Mods { cmd: true } })
     step(mut scene, mut s, .Commit { text: "Goa" })
     assert s.query == "Goa"
     assert scene.rect_of(page.child("Your library")) is .Some(_)
+    step(mut scene, mut s, .Key { key: .Escape })
+    assert !s.suggest && s.query == "Goa"
     step(mut scene, mut s, .Key { key: .Escape })
     assert s.query.is_empty()
     assert scene.rect_of(page.child("moods")) is .Some(_)
@@ -41,7 +43,7 @@ test "the player stays visible while Home scrolls in a narrow window" {
     let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
-    let window = ui.key("window")
+    let window = ui.key("root").child("window")
     let page = window.child("up").child("main").child("body").child("page")
     let bar = window.child("bar")
     let before = scene.rect_of(bar)
@@ -51,14 +53,14 @@ test "the player stays visible while Home scrolls in a narrow window" {
     assert scene.rect_of(bar) == before
 }
 
-test "sign in opens Google directly without creating a pairing session" {
+test "sign in connects the existing browser session without a manual code" {
     let s = demo()
     let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
-    step(mut scene, mut s, .Activate { id: ui.key("window").child("top").child("account") })
-    assert s.pending.len() == 1 && s.pending[0].action == "signin"
-    assert s.panel.is_empty() && !s.bridge && !s.connecting && s.code.is_empty()
+    step(mut scene, mut s, .Activate { id: ui.key("root").child("window").child("top").child("account") })
+    assert s.pending.len() == 1 && s.pending[0].action == "connect"
+    assert s.panel == "account" && !s.connecting
 }
 
 test "connected search submits once and play sends a browser command" {
@@ -72,7 +74,7 @@ test "connected search submits once and play sends a browser command" {
     assert s.pending.is_empty()
     step(mut scene, mut s, .Key { key: .Enter })
     assert s.pending.len() == 1 && s.pending[0].action == "search" && s.pending[0].value == "Chill & acoustic"
-    let button = ui.key("window").child("bar").child("parts").child("transport").child("button")
+    let button = ui.key("root").child("window").child("bar").child("parts").child("transport").child("button")
     step(mut scene, mut s, .Activate { id: button })
     assert s.pending.len() == 2 && s.pending[1].action == "toggle"
     assert std.json.encode(s.pending[1]).contains(r#""value":"""#)

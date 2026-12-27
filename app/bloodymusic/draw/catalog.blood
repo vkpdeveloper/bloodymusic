@@ -245,10 +245,11 @@ priv fn catalog_tile(mut v: ui.View<Msg>, s: State, i: u64, c: Card, size: f32) 
     v.col_ix(i, ui.Box { w: px(size) }) { v =>
         v.on_click(.Open(c.clone()))
         v.describe(if c.playing { ui.SELECTED } else { 0 }, c.name)
-        cover(mut v, s, c.cover, size, if artist { size * 0.5 } else { 6.0 })
+        card_art(mut v, s, c, size, if artist { size * 0.5 } else { 6.0 })
         v.spacer("gap", .Fill, px(14.0))
         let title = card_type(c.name, 14.0, MEDIUM, TEXT)
         line(mut v, "name", c.name, .Fill, ui.Style { text_align: .Some(align), ..title })
         line(mut v, "note", note, .Fill, ui.Style { text_align: .Some(align), ..card_type(note, 14.0, REGULAR, DIM) })
     }
+    card_input(mut v, c)
 }

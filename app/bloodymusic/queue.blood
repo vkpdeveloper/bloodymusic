@@ -1,0 +1,123 @@
+namespace bloodymusic
+
+priv fn queue_id_valid(id: str) -> bool {
+    if id.len != 11 { return false }
+    for c in id.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+            return false
+        }
+    }
+    true
+}
+
+fn watch_video_id(url: str) -> str {
+    if !music_url(url) { return "" }
+    let link = std.text.split_once(url, "?") ?? return ""
+    if link.before != "https://music.youtube.com/watch" { return "" }
+    let query = link.after.split("#")[0]
+    let id = ""
+    for param in query.split("&") {
+        if !param.starts_with("v=") { continue }
+        let pair = std.text.split_once(param, "=") ?? return ""
+        if !id.is_empty() || !queue_id_valid(pair.after) { return "" }
+        id = pair.after.clone()
+    }
+    move id
+}
+
+// A video has one queue slot, even if the link came from a different playlist.
+priv fn queue_index(items: Vec<Item>, id: str) -> u64 {
+    if !id.is_empty() {
+        for i in 0..items.len() {
+            if watch_video_id(items[i].url) == id { return i }
+        }
+    }
+    items.len()
+}
+
+// Playback can start outside the native queue. Keep that song as the
+// navigation anchor when the listener builds a queue around it.
+priv fn current_item(live: Live) -> Item {
+    Item {
+        title: live.title.clone(), subtitle: live.artist.clone(), cover: live.cover.clone(),
+        url: "https://music.youtube.com/watch?v=${live.videoId}",
+    }
+}
+
+fn queue_action(mut s: State, action: str, card: Card) -> bool {
+    let n = s.live.queue.len()
+    let current = queue_index(s.live.queue, s.live.videoId)
+    let id = watch_video_id(card.url)
+    if id.is_empty() { return false }
+    let index = queue_index(s.live.queue, id)
+    match action {
+        "remove" => {
+            let _ = s.live.queue.remove(index) ?? return false
+            true
+        }
+        "raise" => {
+            if index == 0 || index == n { return false }
+            s.live.queue.swap(index, index - 1)
+            true
+        }
+        "lower" => {
+            if index + 1 >= n { return false }
+            s.live.queue.swap(index, index + 1)
+            true
+        }
+        "add" | "next" => {
+            if action == "add" && index < n { return false }
+            if action == "next" && id == s.live.videoId { return false }
+            let item = if index < n {
+                s.live.queue.remove(index) ?? return false
+            } else {
+                Item { title: card.name.clone(), subtitle: card.note.clone(), cover: card.cover.clone(), url: card.url.clone() }
+            }
+            let target = if action == "next" {
+                if current == n { 0u64 } else if index < current { current } else { current + 1 }
+            } else { s.live.queue.len() }
+            s.live.queue.insert(target, move item) catch { std.NotFound {} => return false }
+            if current == n && id != s.live.videoId && queue_id_valid(s.live.videoId) {
+                let playing = current_item(s.live)
+                s.live.queue.insert(0, move playing) catch { std.NotFound {} => return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn queue_fixture(id: str) -> Card {
+    Card { name: id.clone(), note: "Singer", cover: "thumb", url: "https://music.youtube.com/watch?list=one&v=$id" }
+}
+
+test "native queue edits keep the current song and the requested order" {
+    let s = demo()
+    let a = queue_fixture("aaaaaaaaaaa")
+    let b = queue_fixture("bbbbbbbbbbb")
+    let c = queue_fixture("ccc-ccc_ccc")
+    s.live.videoId = b.name.clone()
+    s.live.title = b.name.clone()
+    assert queue_action(mut s, "add", c)
+    assert queue_action(mut s, "add", a)
+    assert !queue_action(mut s, "add", a)
+    assert queue_action(mut s, "next", a)
+    assert s.live.queue.len() == 3 && s.live.queue[0].title == b.name && s.live.queue[1].title == a.name
+    assert queue_action(mut s, "lower", a)
+    assert s.live.queue[2].title == a.name
+    assert queue_action(mut s, "raise", a)
+    assert s.live.queue[1].title == a.name
+    assert queue_action(mut s, "remove", a)
+    assert s.live.queue.len() == 2 && s.live.queue[1].title == c.name
+}
+
+test "invalid watch links cannot enter the native queue" {
+    let s = demo()
+    s.connected = true
+    for url in ["https://music.youtube.com/watch?v=short", "https://music.youtube.com.evil.test/watch?v=aaaaaaaaaaa",
+        "https://music.youtube.com/playlist?v=aaaaaaaaaaa", "https://music.youtube.com/watch?x=1#&v=aaaaaaaaaaa",
+        "https://music.youtube.com/watch?v=aaaaaaaaaaa&v=bbbbbbbbbbb", "https://music.youtube.com/watch?v=abcdefghij!"] {
+        assert !queue_action(mut s, "add", Card { name: "Invalid", url: url.clone(), cover: "" })
+    }
+    assert s.pending.is_empty() && s.live.queue.is_empty()
+}

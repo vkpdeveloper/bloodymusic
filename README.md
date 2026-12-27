@@ -2,7 +2,7 @@
 
 A native YouTube Music desktop client built with [Blood](https://blood-lang.org/) for Windows, Linux and macOS on Apple silicon and Intel.
 
-The native Home and Explore screens use sample data. Sign in, Library, search and playback links open in your default browser. Google handles authentication and YouTube Music plays the audio. The desktop app does not receive a Google session from this flow.
+Bloody Music uses a YouTube Music tab in your existing browser profile. The Blood window shows search suggestions, your playlists, albums, and queue. Playback stays in the YouTube Music tab. The app starts with sample artwork and titles until you connect.
 
 ## Get the app
 
@@ -14,15 +14,19 @@ Download the artifact for your platform from a successful [Desktop build](https:
 
 These are development builds. The Mac app uses an ad hoc signature and is not notarized. The Windows executable is unsigned.
 
-## Use YouTube Music
+## Connect your existing session
 
-Choose **Sign in** to open Google's sign-in page. You can also create a Google account there. No extension or pairing code is required. Open **Library** to see your saved music on YouTube Music.
+1. Select **Sign in** in Bloody Music. The app opens YouTube Music in your default browser.
+2. The first time, use **Open extension folder** in Bloody Music. In a compatible Chromium browser open **Manage Extensions**, turn on **Developer mode** and use **Load unpacked** to select that folder. In Bloody Music select **Try again**.
+3. Approve the connection only when you just initiated it from the app. Keep the tab open. If you already use YouTube Music in this browser profile, the tab uses that session. Otherwise sign in or create an account directly with Google.
 
-Use Ctrl+L (Command+L on Mac) to search or paste a YouTube Music link, then press Enter. While typing, the desktop window filters the sample library. Selecting a sample title searches for it on YouTube Music.
+Use Ctrl+L (Command+L on Mac) for search. Select a suggestion, press Enter to submit or paste a YouTube Music link. Right-click a song or use its three-dot button for playback and queue actions. Open the queue with Ctrl+J (Command+J on Mac). **Account** lets you disconnect without signing out of Google.
 
-## Development status
+### Access and limits
 
-Native account sync needs a supported API integration. Google sign-in alone does not make your library or listening history available to this app. The repository also contains an experimental tab extension and local bridge for development. Both are inactive by default. They rely on reading the website and controlling the player, which can conflict with [YouTube's terms](https://www.youtube.com/static?template=terms). The standard sign-in flow does not use them.
+The extension is limited to YouTube Music and the local desktop connection. It shares visible titles, artwork, account label, library entries, suggestions and player state with the app. It does not read cookies or passwords. The local connection uses a fresh random token each session. Reconnect after closing the app or the tab.
+
+This unofficial client depends on the controls and content loaded in that tab. Queue actions need matching menu entries, some of which use English labels. YouTube Music can change its interface or restrict playback. [YouTube's terms](https://www.youtube.com/static?template=terms) restrict automated access. Connecting a browser session does not remove that risk.
 
 ## Build from source
 

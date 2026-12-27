@@ -123,7 +123,9 @@ priv fn collection_tracks(mut v: ui.View<Msg>, s: State) {
                                     line(mut v, "artist", c.note, .Fill, card_type(c.note, 14.0, REGULAR, 0xaaaaaa))
                                 }
                             }
+                            card_more(mut v, s, c)
                         }
+                        card_input(mut v, c)
                         v.rect("separator", ui.Box { h: px(1.0), style: rule })
                     }
                 }

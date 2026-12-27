@@ -56,20 +56,11 @@ priv fn account_panel(mut v: ui.View<Msg>, s: State, width: f32) {
             }
         }
         if !s.connected {
-            if s.connecting {
-                if !s.code.is_empty() {
-                    line(mut v, "code", s.code, .Fill, type_of(32.0, HALF, TEXT))
-                    v.text_box("confirm", "Approve the connection in the YouTube Music tab only if the code matches. Then sign in and return here.", .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
-                } else {
-                    v.text("waiting", "Waiting for the extension…", v.style(type_of(15.0, REGULAR, DIM)))
-                }
-            } else {
-                v.col("setup", ui.Box { gap: 14.0 }) { v =>
-                    setup_step(mut v, "1", "Install the extension once", "In Chrome or Edge, open Extensions, turn on Developer mode and choose Load unpacked. Select the extension folder.")
-                    panel_button(mut v, "folder", "Open extension folder", false, .Command("folder", ""))
-                    setup_step(mut v, "2", "Connect this computer", "Connect opens YouTube Music in your default browser. Approve only if the codes match.")
-                    setup_step(mut v, "3", "Sign in or create an account", "Use Google in the YouTube Music tab. Keep that tab open when you return here.")
-                }
+            v.text_box("confirm", "Approve the connection in the YouTube Music tab. If you’re already signed in, Bloody Music will use that account.", .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
+            v.col("setup", ui.Box { gap: 12.0 }) { v =>
+                setup_step(mut v, "1", "No prompt in your browser?", "In Manage Extensions, enable Developer mode and choose Load unpacked. Select the extension folder below.")
+                panel_button(mut v, "folder", "Open extension folder", false, .Command("folder", ""))
+                setup_step(mut v, "2", "Connect your browser", "Choose Try again and approve the new tab. Keep it open for music and library access.")
             }
             v.row("actions", ui.Box { gap: 8.0 }) { v =>
                 panel_button(mut v, "connect", if s.connecting { "Try again" } else { "Connect" }, true, .Connect)

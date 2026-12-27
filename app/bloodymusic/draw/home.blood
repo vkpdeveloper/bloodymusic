@@ -141,11 +141,12 @@ priv fn home_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32) {
                     let align: ui.TextAlign = if artist { .Center } else { .Left }
                     v.col_ix(i, ui.Box { w: px(size) }) { v =>
                         v.on_click(.Open(c.clone()))
-                        cover(mut v, s, c.cover, size, if artist { size * 0.5 } else { 8.0 })
+                        card_art(mut v, s, c, size, if artist { size * 0.5 } else { 8.0 })
                         v.spacer("gap", .Fill, px(14.0))
                         v.text_box("name", c.name, .Fill, px(22.0), v.style(ui.Style { text_align: .Some(align), ..card_type(c.name, 14.0, MEDIUM, TEXT) }))
                         v.text_box("note", c.note, .Fill, px(22.0), v.style(ui.Style { text_align: .Some(align), ..card_type(c.note, 14.0, REGULAR, DIM) }))
                     }
+                    card_input(mut v, c)
                 }
             }
         }
@@ -171,7 +172,9 @@ priv fn quick_picks(mut v: ui.View<Msg>, s: State, cards: Vec<Card>, first: u64,
                                 line(mut v, "note", c.note, .Fill, card_type(c.note, 14.0, REGULAR, DIM))
                             }
                         }
+                        card_more(mut v, s, c)
                     }
+                    card_input(mut v, c)
                 }
             }
         }

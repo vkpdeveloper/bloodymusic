@@ -27,45 +27,140 @@ struct State {
     offsets: Map<str, u64> = Map.new()
     filter: Kind = .All
     query: str = ""
+    suggest: bool = false
+    suggestion_index: u64 = 0
+    search_history: Vec<str> = []
+    suggestions: Vec<Card> = []
+    options: bool = false
+    context_card: Option<Card> = .None
+    context_x: f32 = 0.0
+    context_y: f32 = 0.0
+    in_queue: bool = false
     collapsed: bool = false
     alphabetical: bool = false
     panel: str = ""
     error: str = ""
-    bridge: bool = false
     connected: bool = false
     connecting: bool = false
-    code: str = ""
+    after_connect: Option<Command> = .None
     live: Live = Live {}
     pending: Vec<Command> = []
 }
 
 enum Msg {
     Home, Search, Query(str), Submit, ToggleLibrary, Filter(Kind), ToggleSort
+    CompleteQuery(str), Suggest(bool), Highlight(i64), PickSuggestion(u64), ForgetSearch(str)
+    Context(Card, f32, f32, bool), Dismiss, ItemAction(str, Card)
     ShelfPage(str, u64), Panel(str), Connect, Disconnect, Command(str, str), Open(Card)
 }
 
 fn request(mut s: State, action: str, value: str = "") {
-    if !s.connected && !s.bridge {
-        if s.pending.len() >= 32 { return }
-        match action {
-            "open" | "search" | "show" | "library" | "signin" => s.pending.push(Command { action: action.clone(), value: value.clone() })
-            "mood" | "playShelf" => s.pending.push(Command { action: "search", value: value.clone() })
-            _ => s.panel = "menu"
+    if !s.connected && action != "connect" && action != "disconnect" && action != "folder" && action != "copy" && action != "website" {
+        if action == "suggest" { return }
+        s.after_connect = .Some(Command { action: action.clone(), value: value.clone() })
+        s.panel = "account"
+        if !s.connecting && !s.pending.any(|c: Command| -> bool { c.action == "connect" }) {
+            s.pending.push(Command { action: "connect" })
         }
         return
     }
-    if !s.connected && action != "connect" && action != "disconnect" && action != "folder" {
-        s.panel = "account"
-        return
+    if action == "suggest" || action == "search" {
+        s.pending.retain(|c: Command| -> bool { c.action != "suggest" })
     }
     if s.pending.len() < 32 {
         s.pending.push(Command { action: action.clone(), value: value.clone() })
     }
 }
 
+fn close_overlays(mut s: State) {
+    s.options = false
+    s.context_card = .None
+    s.suggest = false
+    s.suggestion_index = 0
+}
+
+fn refresh_suggestions(mut s: State) {
+    s.suggestion_index = 0
+    s.suggestions.clear()
+    let term = std.text.lower(s.query.trim())
+    for q in s.search_history {
+        if std.text.lower(q).contains(term) {
+            s.suggestions.push(Card { name: q.clone(), cover: "" })
+        }
+        if s.suggestions.len() == 5 { break }
+    }
+    if term.is_empty() { return }
+    if s.live.suggestionQuery == s.query && !s.live.suggestions.is_empty() {
+        for item in s.live.suggestions {
+            if item.kind == "suggestion" {
+                s.suggestions.push(Card { name: item.title.clone(), cover: "" })
+            } else {
+                s.suggestions.push(live_card(item, s.live.videoId))
+            }
+            if s.suggestions.len() >= 10 { break }
+        }
+        return
+    }
+    if !s.search_history.contains(s.query) {
+        s.suggestions.push(Card { name: s.query.trim().clone(), cover: "" })
+    }
+    for shelf in s.shelves {
+        for c in shelf.cards {
+            if std.text.lower(c.name).contains(term) || std.text.lower(c.note).contains(term) {
+                s.suggestions.push(c.clone())
+                if s.suggestions.len() >= 9 { return }
+            }
+        }
+    }
+}
+
+priv fn search_for(mut s: State, query: str) {
+    if query.is_empty() { return }
+    s.panel = ""
+    s.filter = .All
+    s.query = query.clone()
+    if music_url(query) {
+        open_item(mut s, Card { name: "YouTube Music", cover: "", url: query.clone() })
+        return
+    }
+    s.search_history.retain(|q: str| -> bool { q != query })
+    s.search_history.insert(0, query.clone()) catch { std.NotFound {} => s.search_history.push(query.clone()) }
+    if s.search_history.len() > 20 { s.search_history.truncate(20) }
+    request(mut s, "search", query)
+}
+
+priv fn open_item(mut s: State, card: Card) {
+    s.panel = ""
+    s.query = ""
+    if card.url.is_empty() { request(mut s, "search", card.name) }
+    else { request(mut s, "open", card.url) }
+}
+
+fn transport(mut s: State, action: str, value: str) {
+    if action == "clearQueue" {
+        request(mut s, action)
+        return
+    }
+    if action == "save" && !s.live.videoId.is_empty() {
+        s.context_card = .Some(Card { name: s.live.title.clone(), note: s.live.artist.clone(), kind: .All,
+            cover: s.live.cover.clone(), url: "https://music.youtube.com/watch?v=${s.live.videoId}" })
+        s.context_x = 480.0
+        s.context_y = 450.0
+        s.in_queue = true
+        return
+    }
+    if action == "library" || action == "search" || action == "open" || action == "back" || action == "forward" {
+        s.panel = ""
+        s.query = ""
+    }
+    request(mut s, action, value)
+}
+
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let field = ui.key("root").child("window").child("top").child("ask").child("q")
     match move msg {
         .Home => {
+            close_overlays(mut s)
             if s.connected { request(mut s, "home") }
             s.filter = .All
             s.panel = ""
@@ -73,24 +168,54 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             cmds.focus(ui.Id.none())
         }
         .Search => {
+            close_overlays(mut s)
             s.panel = ""
-            cmds.focus(ui.key("window").child("top").child("ask").child("q"))
+            s.suggest = true
+            refresh_suggestions(mut s)
+            cmds.focus(field)
         }
         .Query(q) => {
             s.panel = ""
             s.filter = .All
             s.query = move q
+            s.suggest = true
+            refresh_suggestions(mut s)
+            if s.query.is_empty() { cmds.focus(field) }
+            if s.connected { cmds.after(std.time.millis(200), .CompleteQuery(s.query.clone())) }
         }
-        .Submit => {
-            if !s.query.trim().is_empty() {
-                let query = s.query.trim().clone()
-                if music_url(query) {
-                    request(mut s, "open", query)
-                } else {
-                    request(mut s, "search", query)
-                }
+        .CompleteQuery(q) => {
+            if s.suggest && s.connected && q == s.query { request(mut s, "suggest", q) }
+        }
+        .Suggest(visible) => {
+            close_overlays(mut s)
+            s.suggest = visible
+            if visible { refresh_suggestions(mut s) } else {
+                if s.connected && !s.live.suggestionQuery.is_empty() { request(mut s, "suggest") }
                 cmds.focus(ui.Id.none())
             }
+        }
+        .Highlight(delta) => {
+            let n = s.suggestions.len() + 1
+            s.suggestion_index = (s.suggestion_index + if delta < 0 { n - 1 } else { 1 }) % n
+        }
+        .ForgetSearch(q) => {
+            s.search_history.retain(|item: str| -> bool { item != q })
+            refresh_suggestions(mut s)
+            cmds.focus(field)
+        }
+        .PickSuggestion(i) => {
+            close_overlays(mut s)
+            if i < s.suggestions.len() {
+                let card = s.suggestions[i].clone()
+                if card.url.is_empty() { search_for(mut s, card.name) } else { open_item(mut s, card) }
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .Submit => {
+            close_overlays(mut s)
+            let q = s.query.trim().clone()
+            search_for(mut s, q)
+            cmds.focus(ui.Id.none())
         }
         .ToggleLibrary => s.collapsed = !s.collapsed
         .Filter(k) => s.filter = if s.filter == k { .All } else { k }
@@ -99,20 +224,44 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             sort_library(mut s)
         }
         .ShelfPage(name, offset) => { let _ = s.offsets.insert(move name, offset) }
+        .Context(c, x, y, queue) => {
+            close_overlays(mut s)
+            s.context_card = .Some(move c)
+            s.context_x = x
+            s.context_y = y
+            s.in_queue = queue
+            cmds.focus(ui.Id.none())
+        }
+        .Dismiss => { close_overlays(mut s); cmds.focus(ui.Id.none()) }
+        .ItemAction(action, card) => {
+            close_overlays(mut s)
+            if action == "copy" || action == "website" { request(mut s, action, card.url) }
+            else if action == "play" { open_item(mut s, card) }
+            else if card.url.is_empty() { search_for(mut s, card.name) }
+            else if !watch_video_id(card.url).is_empty() {
+                let _ = queue_action(mut s, action, card)
+                request(mut s, if action == "next" { "nextInQueue" } else { action }, card.url)
+            }
+        }
         .Panel(p) => {
-            if p == "account" && !s.connected && !s.bridge {
+            let was_open = s.options
+            close_overlays(mut s)
+            if p == "menu" { s.options = !was_open }
+            else if p == "account" && !s.connected && !s.connecting {
+                s.panel = "account"
+                request(mut s, "connect")
+            }
+            else if p == "account" && s.connected && s.live.account.is_empty() && s.panel != "account" {
+                s.panel = "account"
                 request(mut s, "signin")
-            } else if p == "library" && !s.connected && !s.bridge {
-                request(mut s, "library")
-            } else if p == "explore" || p == "library" {
+            }
+            else if p == "explore" || p == "library" {
                 s.query = ""
                 s.filter = .All
-                if s.connected {
+                if s.connected || p == "library" {
                     s.panel = ""
                     request(mut s, p)
-                } else {
-                    s.panel = move p
-                }
+                } else { s.panel = move p }
             } else {
                 s.panel = if s.panel == p { "" } else { move p }
             }
@@ -120,19 +269,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .Connect => request(mut s, "connect")
         .Disconnect => request(mut s, "disconnect")
-        .Command(action, value) => {
-            if action == "library" || action == "search" || action == "open" || action == "back" || action == "forward" {
-                s.panel = ""
-                s.query = ""
-            }
-            request(mut s, action, value)
-        }
-        .Open(card) => {
-            s.query = ""
-            s.panel = ""
-            if card.url.is_empty() { request(mut s, "search", card.name) }
-            else { request(mut s, "open", card.url) }
-        }
+        .Command(action, value) => { close_overlays(mut s); transport(mut s, action, value) }
+        .Open(card) => { close_overlays(mut s); open_item(mut s, card) }
     }
     move cmds
 }

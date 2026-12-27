@@ -71,8 +71,7 @@ priv fn playing_items(mut v: ui.View<Msg>, s: State) {
                     v.describe_heading()
                 }
                 for j in 0..shelf.cards.len() {
-                    let card = shelf.cards[j]
-                    playing_row(mut v, s, j, card.name, card.note, card.cover, card.playing, .Open(card.clone()))
+                    playing_row(mut v, s, j, shelf.cards[j], false)
                 }
             }
         }
@@ -81,44 +80,52 @@ priv fn playing_items(mut v: ui.View<Msg>, s: State) {
     }
     if s.live.queue.is_empty() {
         if !s.live.title.is_empty() {
-            playing_row(mut v, s, 0, s.live.title, s.live.artist, s.live.cover, true, .Command("toggle", ""))
+            let url = "https://music.youtube.com/watch?v=${s.live.videoId}"
+            let c = Card {
+                name: s.live.title.clone(), note: s.live.artist.clone(), cover: s.live.cover.clone(),
+                url: if watch_video_id(url).is_empty() { "" } else { url.clone() }, kind: .All, playing: true
+            }
+            playing_row(mut v, s, 0, c, false)
         } else if !s.connected {
-            playing_row(mut v, s, 0, "Connect YouTube Music", "", "music", false, .Panel("account"))
+            v.row("connect", ui.Box { h: px(64.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
+                v.on_click(.Panel("account"))
+                icon(mut v, s, "music", 40.0, 40.0)
+                line(mut v, "title", "Connect YouTube Music", .Fill, type_of(15.0, MEDIUM, TEXT))
+            }
         } else {
             line(mut v, "empty", "Your queue is empty.", .Fill, type_of(15.0, REGULAR, DIM))
         }
         return
     }
-    let video = "?v=${s.live.videoId}"
-    let with_params = "$video&"
     for i in 0..s.live.queue.len() {
-        let item = s.live.queue[i]
-        let active = !s.live.videoId.is_empty() && (item.url.ends_with(video) || item.url.contains(with_params))
-        playing_row(mut v, s, i, item.title, item.subtitle, item.cover, active, .Command("open", item.url.clone()))
+        playing_row(mut v, s, i, live_card(s.live.queue[i], s.live.videoId), true)
     }
 }
 
-priv fn playing_row(mut v: ui.View<Msg>, s: State, index: u64, title: str, artist: str, art: str, active: bool, move msg: Msg) {
+priv fn playing_row(mut v: ui.View<Msg>, s: State, index: u64, c: Card, queued: bool) {
+    let active = c.playing
     let style = v.style(ui.Style {
         bg: if active { .Some(ink(0x212121)) } else { .None }
         hover_bg: .Some(ink(0x303030))
     })
     v.col_ix(index, ui.Box {}) { v =>
         v.row("track", ui.Box { h: px(64.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(10.0, 0.0), style }) { v =>
-            v.on_click(move msg)
-            v.describe(if active { ui.SELECTED } else { 0 }, title)
+            v.on_click(.Open(c.clone()))
+            v.describe(if active { ui.SELECTED } else { 0 }, c.name)
             v.stack("thumbnail", ui.Box { w: px(40.0), h: px(40.0) }) { v =>
-                cover(mut v, s, art, 40.0, 2.0)
+                cover(mut v, s, c.cover, 40.0, 2.0)
                 if active {
                     v.rect("shade", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x000000, 0.55)) }) })
                     icon(mut v, s, if s.live.playing { "playing" } else { "pause" }, 40.0, 22.0)
                 }
             }
             v.col("song", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { v =>
-                line(mut v, "title", title, .Fill, card_type(title, 15.0, MEDIUM, TEXT))
-                if !artist.is_empty() { line(mut v, "artist", artist, .Fill, card_type(artist, 14.0, REGULAR, DIM)) }
+                line(mut v, "title", c.name, .Fill, card_type(c.name, 15.0, MEDIUM, TEXT))
+                if !c.note.is_empty() { line(mut v, "artist", c.note, .Fill, card_type(c.note, 14.0, REGULAR, DIM)) }
             }
+            card_more(mut v, s, c, queued)
         }
+        card_input(mut v, c, queued)
         v.rect("rule", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(ink(0x282828)) }) })
     }
 }

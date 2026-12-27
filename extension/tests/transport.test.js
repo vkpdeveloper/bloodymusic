@@ -88,6 +88,13 @@ function worker(pair) {
         snapshot() { return { account: "Listener", ...catalog }; },
         command(...args) { actions.push(["catalog", ...args]); return true; },
       },
+      bloodySuggestions: {
+        query(value) { actions.push(["suggest", value]); return true; },
+        items() { return [{ title: "Live suggestion", kind: "suggestion", url: origin + "/search?q=live" }]; },
+      },
+      bloodyQueue: {
+        async command(action, value) { actions.push(["queue", action, value]); return true; },
+      },
       bloodyArt: { next: async () => {
         if (art instanceof Error) throw art;
         return art;
@@ -117,7 +124,8 @@ test("strip fragments before confirmation and never snapshot rejected or unpaire
     if (fragment === hash) {
       const [[atPrompt, message]] = page.prompts;
       assert.equal(atPrompt, "");
-      assert.match(message, /c0ffee/);
+      assert.match(message, /just opened this tab/);
+      assert.doesNotMatch(message, /c0ffee/);
       assert.ok(!message.includes(token));
     }
     assert.equal(page.reads(), 0);
@@ -277,4 +285,24 @@ test("stop sending the library after the desktop app exits", async () => {
   await w.tick();
   assert.equal(w.pair(), undefined);
   assert.equal(w.timers.size, 0);
+});
+
+test("the paired tab supplies suggestions and dispatches queue actions separately from playback", async () => {
+  const w = worker();
+  const url = origin + "/watch?v=abcdefghijk";
+  w.replies.push({ action: "suggest", value: "live" }, { action: "nextInQueue", value: url },
+    { action: "search", value: "live" });
+  w.page({ fragment: hash });
+  await flush();
+  await w.tick();
+  const second = JSON.parse(w.requests[1].body);
+  assert.equal(second.suggestionQuery, "live");
+  assert.equal(second.suggestions[0].title, "Live suggestion");
+  await w.tick();
+  await w.tick();
+  assert.equal(JSON.parse(w.requests[3].body).suggestions, undefined);
+  assert.deepEqual(w.actions, [
+    ["suggest", "live"], ["queue", "nextInQueue", url], ["suggest", ""],
+    ["player", "search", "live"], ["catalog", "search", "live"],
+  ]);
 });

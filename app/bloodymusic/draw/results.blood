@@ -61,6 +61,7 @@ fn search_results(mut v: ui.View<Msg>, s: State, width: f32) {
             v.row_ix(i, ui.Box { h: px(80.0), pad: ui.Insets.xy(8.0, 0.0), gap: 16.0, align: .Center, style: hover }) { v =>
                 result_row(mut v, s, cards[i])
             }
+            card_input(mut v, cards[i])
         }
     }
 }
@@ -103,26 +104,24 @@ priv fn search_filters(mut v: ui.View<Msg>, s: State, width: f32) {
 priv fn featured_result(mut v: ui.View<Msg>, s: State, c: Card, width: f32, stacked: bool) {
     let size: f32 = if stacked { 56.0 } else { 100.0 }
     v.row("feature", ui.Box { align: .Center, gap: 16.0 }) { v =>
-        cover(mut v, s, c.cover, size, if c.kind == .Artists { size / 2.0 } else { 2.0 })
         v.on_click(.Open(c.clone()))
+        cover(mut v, s, c.cover, size, if c.kind == .Artists { size / 2.0 } else { 2.0 })
         v.col("details", ui.Box { gap: 6.0 }) { v =>
             line(mut v, "title", c.name, .Fill, card_type(c.name, if stacked { 19.0 } else { 22.0 }, HALF, TEXT))
-            v.on_click(.Open(c.clone()))
             v.describe_heading()
             result_note(mut v, c)
             if !stacked {
                 v.spacer("gap", .Fill, px(0.0))
-                play_result(mut v, c, px(std.f32.min(180.0, width - size - 16.0)))
+                play_result(mut v, c, px(std.f32.min(180.0, width - size - 68.0)))
             }
         }
-        if stacked {
-            icon(mut v, s, "more", 24.0, 21.0)
-            v.on_click(.Panel("menu"))
-        }
+        card_more(mut v, s, c)
     }
+    card_input(mut v, c)
     if stacked {
         v.spacer("action-gap", .Fill, px(16.0))
         play_result(mut v, c, .Fill)
+        card_input(mut v, c)
     }
 }
 
@@ -145,6 +144,7 @@ priv fn suggestions(mut v: ui.View<Msg>, s: State, cards: Vec<Card>, end: u64) {
             v.row_ix(i, ui.Box { h: px(56.0), gap: 16.0, align: .Center }) { v =>
                 result_row(mut v, s, cards[i])
             }
+            card_input(mut v, cards[i])
         }
     }
 }
@@ -158,6 +158,7 @@ priv fn result_row(mut v: ui.View<Msg>, s: State, c: Card) {
         result_note(mut v, c)
     }
     if c.playing && s.live.playing { icon(mut v, s, "playing", 24.0, 18.0) }
+    card_more(mut v, s, c)
 }
 
 priv fn result_note(mut v: ui.View<Msg>, c: Card) {

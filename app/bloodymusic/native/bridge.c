@@ -397,8 +397,6 @@ static void sync_client(Socket fd) {
 
     Message *command = NULL;
     lock(&mailbox);
-    Message *previous = latest;
-    latest = body;
     if (count) {
         command = commands[head];
         commands[head] = NULL;
@@ -406,9 +404,15 @@ static void sync_client(Socket fd) {
         --count;
     }
     unlock(&mailbox);
-    discard(previous);
     reply(fd, "200 OK", command);
     discard(command);
+
+    // A consumer can disconnect as soon as it sees this update. Finish the reply first.
+    lock(&mailbox);
+    Message *previous = latest;
+    latest = body;
+    unlock(&mailbox);
+    discard(previous);
 }
 
 #ifdef _WIN32

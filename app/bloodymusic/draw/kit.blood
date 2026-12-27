@@ -57,15 +57,20 @@ fn cover(mut v: ui.View<Msg>, s: State, name: str, size: f32, radius: f32) {
 fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let side: f32 = if w < 640.0 { if s.collapsed { 72.0 } else { 0.0 } } else if s.collapsed || w < 1040.0 { 72.0 } else { 240.0 }
-    v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
-        v.key(.Escape, ui.Mods {}, .Home)
-        v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .Search)
-        v.key(.Char { ch: 'j' }, ui.Mods { cmd: true }, .Panel("queue"))
-        header(mut v, s, w, side)
-        v.row("up", ui.Box { h: .Fill }) { v =>
-            if side > 0.0 { sidebar(mut v, s, side) }
-            home(mut v, s, w - side)
+    v.stack("root", ui.Box { h: .Fill }) { v =>
+        v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
+            v.key(.Escape, ui.Mods {}, .Home)
+            v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .Search)
+            v.key(.Char { ch: 'j' }, ui.Mods { cmd: true }, .Panel("queue"))
+            header(mut v, s, w, side)
+            v.row("up", ui.Box { h: .Fill }) { v =>
+                if side > 0.0 { sidebar(mut v, s, side) }
+                home(mut v, s, w - side)
+            }
+            if !s.live.title.is_empty() || !s.live.videoId.is_empty() { player(mut v, s, w) }
         }
-        if !s.live.title.is_empty() || !s.live.videoId.is_empty() { player(mut v, s, w) }
+        search_popover(mut v, s, w, side)
+        options_menu(mut v, s, w)
+        context_menu(mut v, s)
     }
 }

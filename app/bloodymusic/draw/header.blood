@@ -1,28 +1,27 @@
 namespace bloodymusic
 
+@derive(Copy)
+priv struct HeaderLayout {
+    nav: f32, inset: f32, pad: f32, control: f32, pill: f32, margin: f32, width: f32
+}
+
 fn header(mut v: ui.View<Msg>, s: State, w: f32, side: f32) {
     let compact = w < 520.0
     let searching = !s.query.is_empty() || s.live.view == "search"
-    if compact && !s.query.is_empty() {
+    if compact && (s.suggest || !s.query.is_empty()) {
         v.row("top", ui.Box { h: px(64.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { v =>
             header_search(mut v, s, w - 32.0)
         }
         return
     }
-    let nav: f32 = if compact { 84.0 } else if w < 800.0 { 176.0 } else { std.f32.max(side, 240.0) }
-    let inset = if w < 800.0 { 0.0f32 } else { (w - nav) * 0.1 - (if searching { 20.0 } else { 4.0 }) }
-    let pad = if compact { 8.0f32 } else if searching && w >= 800.0 { inset - 4.0 } else { inset + 12.0 }
-    let control: f32 = if compact { 30.0 } else { 40.0 }
+    let layout = header_layout(s, w, side)
+    let nav = layout.nav
     let account = s.live.account.trim()
     let signed = s.connected && !account.is_empty()
-    let pill: f32 = if signed { 32.0 } else if compact { 64.0 } else { 75.0 }
-    let margin: f32 = if compact { 4.0 } else { 8.0 }
-    let actions = if signed { control * 2.0 } else { control }
-    let width = std.f32.min(480.0, w - nav - inset - actions - margin * 2.0 - pill - pad)
     let tint = ui.Gradient { from: ink(0x070115), to: ink(0x130408) }
     let dark = v.style(ui.Style { bg: .Some(ink(0x030303)) })
     let top = if searching || !s.panel.is_empty() || s.live.view != "home" { dark } else { v.style(ui.Style { gradient: .Some(tint) }) }
-    v.row("top", ui.Box { h: px(64.0), align: .Center, pad: ui.Insets { right: pad }, style: top }) { v =>
+    v.row("top", ui.Box { h: px(64.0), align: .Center, pad: ui.Insets { right: layout.pad }, style: top }) { v =>
         let menu: f32 = if compact { 40.0 } else { 56.0 }
         v.row("menu", ui.Box { w: px(menu), h: .Fill, align: .Center, justify: .End, style: dark }) { v =>
             v.on_click(.ToggleLibrary)
@@ -36,25 +35,25 @@ fn header(mut v: ui.View<Msg>, s: State, w: f32, side: f32) {
             if !compact { line(mut v, "name", "Music", .Hug, type_of(19.0, WORDMARK, TEXT)) }
         }
         v.rect("divider", ui.Box { w: px(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(if side == nav { 0x292929 } else { 0x030303 })) }) })
-        if inset > 0.0 { v.spacer("gutter", px(inset), px(1.0)) }
-        header_search(mut v, s, width)
+        if layout.inset > 0.0 { v.spacer("gutter", px(layout.inset), px(1.0)) }
+        header_search(mut v, s, layout.width)
         v.space()
-        v.spacer("before", px(margin), px(1.0))
+        v.spacer("before", px(layout.margin), px(1.0))
         if signed {
-            icon(mut v, s, "cast", control, if compact { 19.0 } else { 23.0 })
+            icon(mut v, s, "cast", layout.control, if compact { 19.0 } else { 23.0 })
             v.on_click(.Command("cast", ""))
             v.describe(0, "Cast")
         }
-        icon(mut v, s, "more", control, 22.0)
+        icon(mut v, s, "more", layout.control, 22.0)
         v.on_click(.Panel("menu"))
         v.describe(0, "More options")
-        v.spacer("after", px(margin), px(1.0))
+        v.spacer("after", px(layout.margin), px(1.0))
         let pill_style = v.style(ui.Style {
             corners: .Capsule,
             bg: .Some(ink(if signed { 0x7540a8 } else { 0xf1f1f1 })),
             hover_bg: .Some(ink(if signed { 0x8f54c4 } else { 0xe5e5e5 }))
         })
-        v.row("account", ui.Box { w: px(pill), h: px(32.0), align: .Center, justify: .Center, style: pill_style }) { v =>
+        v.row("account", ui.Box { w: px(layout.pill), h: px(32.0), align: .Center, justify: .Center, style: pill_style }) { v =>
             v.on_click(.Panel("account"))
             v.describe(0, if signed { "Account" } else { "Sign in" })
             let label = if signed { std.text.upper(account[0..std.text.decode_char(account, 0).len]) } else { "Sign in" }
@@ -66,14 +65,17 @@ fn header(mut v: ui.View<Msg>, s: State, w: f32, side: f32) {
 
 priv fn header_search(mut v: ui.View<Msg>, s: State, width: f32) {
     let compact = width < 220.0
-    let focused = v.width() < 520.0 && !s.query.is_empty()
+    let expanded = v.width() < 520.0 && (s.suggest || !s.query.is_empty())
+    let focused = s.suggest || expanded
+    let attached = s.suggest && !s.suggestions.is_empty()
     let tinted = s.query.is_empty() && s.panel.is_empty() && s.live.view == "home"
     let field = v.style(ui.Style {
-        radius: 8.0, bg: .Some(ink(if focused { 0x030303 } else if tinted { 0x2d2734 } else { 0x282828 })),
-        hover_bg: .Some(ink(0x353535)), border_w: 1.0, border: .Some(ink(if focused { 0x292929 } else { 0x49454f }))
+        radius: 8.0, radii: if attached { .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0)) } else { .None }
+        bg: .Some(ink(if focused { 0x030303 } else if tinted { 0x2d2734 } else { 0x282828 })),
+        hover_bg: if focused { .None } else { .Some(ink(0x353535)) }, border_w: 1.0, border: .Some(ink(if focused { 0x292929 } else { 0x49454f }))
     })
     v.row("ask", ui.Box { w: px(width), h: px(42.0), align: .Center, gap: if compact { 6.0 } else { 15.0 }, pad: ui.Insets.xy(if compact { 8.0 } else { 16.0 }, 0.0), style: field }) { v =>
-        if !focused {
+        if !expanded {
             icon(mut v, s, "search", 22.0, if compact { 18.0 } else { 21.0 })
             if s.query.trim().is_empty() { v.on_click(.Search) } else { v.on_click(.Submit) }
             v.describe(0, "Search")
@@ -84,11 +86,144 @@ priv fn header_search(mut v: ui.View<Msg>, s: State, width: f32) {
             border_w: 0.0, pad: ui.Insets.xy(0.0, 7.0), font: ui.Font.sized(if compact { 14.0 } else { 16.0 }, REGULAR)
         })
         v.field("q", hint, s.query, ui.FieldSpec { h: px(36.0), style }) { move q => .Query(move q) }
-        v.on_key(.Enter, ui.Mods {}, .Submit)
-        if !s.query.is_empty() {
-            icon(mut v, s, "close", 22.0, 19.0)
-            v.on_click(.Query(""))
-            v.describe(0, "Clear search")
+        v.on_input(|move e| {
+            if e.kind is .Focus { return .Send(.Suggest(true)) }
+            .Pass
+        })
+        if s.suggest {
+            v.on_key(.Escape, ui.Mods {}, .Suggest(false))
+            v.on_key(.Down, ui.Mods {}, .Highlight(1))
+            v.on_key(.Up, ui.Mods {}, .Highlight(-1))
         }
+        if attached && s.suggestion_index > 0 && s.suggestion_index <= s.suggestions.len() {
+            v.on_key(.Enter, ui.Mods {}, .PickSuggestion(s.suggestion_index - 1))
+        } else {
+            v.on_key(.Enter, ui.Mods {}, .Submit)
+        }
+        if !s.query.is_empty() || expanded {
+            icon(mut v, s, "close", 22.0, 19.0)
+            if s.query.is_empty() {
+                v.on_click(.Suggest(false))
+                v.describe(0, "Close search")
+            } else {
+                v.on_click(.Query(""))
+                v.describe(0, "Clear search")
+            }
+        }
+    }
+}
+
+priv fn header_layout(s: State, w: f32, side: f32) -> HeaderLayout {
+    let compact = w < 520.0
+    let searching = !s.query.is_empty() || s.live.view == "search"
+    let nav: f32 = if compact { 84.0 } else if w < 800.0 { 176.0 } else { std.f32.max(side, 240.0) }
+    let inset = if w < 800.0 { 0.0f32 } else { (w - nav) * 0.1 - (if searching { 20.0 } else { 4.0 }) }
+    let pad = if compact { 8.0f32 } else if searching && w >= 800.0 { inset - 4.0 } else { inset + 12.0 }
+    let control: f32 = if compact { 30.0 } else { 40.0 }
+    let account = s.live.account.trim()
+    let signed = s.connected && !account.is_empty()
+    let pill: f32 = if signed { 32.0 } else if compact { 64.0 } else { 75.0 }
+    let margin: f32 = if compact { 4.0 } else { 8.0 }
+    let actions = if signed { control * 2.0 } else { control }
+    let width = std.f32.min(480.0, w - nav - inset - actions - margin * 2.0 - pill - pad)
+    HeaderLayout { nav, inset, pad, control, pill, margin, width }
+}
+
+priv fn search_dismiss(mut v: ui.View<Msg>, key: str, width: ui.Sizing) {
+    v.rect(key, ui.Box { w: width, h: .Fill })
+    v.on_input(|move e| {
+        if e.kind is .Down { .. } { return .Send(.Suggest(false)) }
+        .Pass
+    })
+}
+
+fn search_popover(mut v: ui.View<Msg>, s: State, w: f32, side: f32) {
+    if !s.suggest { return }
+    let layout = header_layout(s, w, side)
+    let left: f32 = if w < 520.0 { 16.0 } else { layout.nav + layout.inset }
+    let width = if w < 520.0 { w - 32.0 } else { layout.width }
+    let top = 53.0f32
+    let height = std.f32.min(532.0, v.height() - top - 12.0)
+    let overlay = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("suggestions", ui.Box { h: .Fill, style: overlay }) { v =>
+        v.key(.Escape, ui.Mods {}, .Suggest(false))
+        // Keep the field outside the dismissal surface so caret and IME input still reach it.
+        v.col("dismiss", ui.Box { h: .Fill }) { v =>
+            v.row("header", ui.Box { h: px(top) }) { v =>
+                search_dismiss(mut v, "left", px(left))
+                v.spacer("input", px(width), .Fill)
+                search_dismiss(mut v, "right", .Fill)
+            }
+            search_dismiss(mut v, "body", .Fill)
+        }
+        if !s.suggestions.is_empty() && height > 0.0 {
+            let panel = v.style(ui.Style {
+                bg: .Some(ink(0x030303)), border: .Some(ink(0x292929)), border_w: 1.0
+                radii: .Some(ui.CornerRadii.new(0.0, 0.0, 8.0, 8.0)), clip_children: true
+                shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.5
+            })
+            let rows = std.f32.min(height, s.suggestions.len().to_f32() * 52.0 + 10.0)
+            v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top: top - 1.0 } }) { v =>
+                v.scroll("items", ui.Box { w: px(width), h: px(rows), pad: ui.Insets.xy(1.0, 5.0), style: panel }) { v =>
+                    for i in 0..s.suggestions.len() {
+                        suggestion_row(mut v, s, s.suggestions[i], i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn suggestion_row(mut v: ui.View<Msg>, s: State, c: Card, i: u64) {
+    let selected = s.suggestion_index == i + 1
+    let recent = c.cover.is_empty() && s.search_history.contains(c.name)
+    let style = v.style(ui.Style {
+        bg: if selected { .Some(ink(0x292929)) } else { .None }
+        hover_bg: .Some(ink(0x242424)), pressed_bg: .Some(ink(0x363636))
+    })
+    v.row_ix(i, ui.Box { h: px(52.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style }) { v =>
+        v.on_click(.PickSuggestion(i))
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, c.name)
+        if c.cover.is_empty() {
+            icon(mut v, s, if recent { "history" } else { "search" }, 34.0, 20.0)
+        } else {
+            cover(mut v, s, c.cover, 34.0, if c.kind == .Artists { 17.0 } else { 3.0 })
+        }
+        v.col("text", ui.Box { justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            line(mut v, "name", c.name, .Fill, card_type(c.name, 16.0, REGULAR, TEXT))
+            if !c.note.is_empty() {
+                line(mut v, "note", c.note, .Fill, card_type(c.note, 13.0, REGULAR, DIM))
+            }
+        }
+        if recent {
+            icon(mut v, s, "close", 36.0, 18.0)
+            v.on_click(.ForgetSearch(c.name.clone()))
+            v.describe(0, "Remove ${c.name} from search history")
+        }
+    }
+}
+
+test "search dropdown keeps focus and aligns with the field after expanding" {
+    for w in [390.0f32, 1280.0] {
+        let s = demo()
+        s.search_history = ["Jazz", "Blues"]
+        let scene = ui.Scene.open<Msg>(256, w, 720.0)
+        defer scene.close()
+        let root = ui.key("root")
+        let field = root.child("window").child("top").child("ask")
+        let list = root.child("suggestions").child("position").child("items")
+        let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Focus { id: field.child("q") }, draw, on)
+        let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+        assert s.suggest && s.suggestions.len() >= 2
+        let .Some(box) = scene.rect_of(field) else { assert false; return }
+        assert scene.rect_of(list) is .Some(r) && r.x == box.x && r.w == box.w && r.y == box.y + box.h - 1.0
+        scene.input_with(mut s, .Key { key: .Down }, draw, on)
+        assert s.suggestion_index == 1
+        scene.input_with(mut s, .Key { key: .Up }, draw, on)
+        assert s.suggestion_index != 1
+        scene.input_with(mut s, .Down { x: 4.0, y: 640.0 }, draw, on)
+        scene.input_with(mut s, .Up { x: 4.0, y: 640.0 }, draw, on)
+        assert !s.suggest && s.pending.is_empty()
     }
 }
