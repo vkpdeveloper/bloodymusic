@@ -2,22 +2,27 @@ namespace bloodymusic
 
 priv fn player_time(seconds: f64) -> str {
     let whole = seconds.to_u64()
-    let minutes = whole / 60
+    let hours = whole / 3600
+    let minutes = whole / 60 % 60
     let rest = whole % 60
-    if rest < 10 { "$minutes:0$rest" } else { "$minutes:$rest" }
+    let mmss = if rest < 10 { "$minutes:0$rest" } else { "$minutes:$rest" }
+    if hours == 0 { mmss } else if minutes < 10 { "$hours:0$mmss" } else { "$hours:$mmss" }
 }
 
-priv fn player_control(mut v: ui.View<Msg>, s: State, name: str, box: f32, size: f32, move msg: Msg, active: bool = false) {
-    let st = v.style(ui.Style {
+priv fn player_control(
+    mut v: ui.View<Msg>, s: State, key: str, glyph: str, label: str,
+    box: f32, size: f32, move msg: Msg, active: bool = false,
+) {
+    let style = v.style(ui.Style {
         corners: .Circle
-        bg: if active { .Some(ink(0x5e0716)) } else { .None }
-        hover_bg: .Some(ink(if active { 0x790d20 } else { 0x241e20 }))
+        bg: if active { .Some(ink(0x383838)) } else { .None }
+        hover_bg: .Some(ink(0x444444))
     })
-    v.stack(name, ui.Box { w: px(box), h: px(box), style: st }) { v =>
+    v.stack(key, ui.Box { w: px(box), h: px(box), style }) { v =>
         v.on_click(move msg)
-        v.describe(if active { ui.SELECTED } else { 0 }, name)
-        icon(mut v, s, if name == "heart" && active { "liked" } else { name }, box, size)
-        if name == "repeat" && active && s.live.repeat == "one" {
+        v.describe(if active { ui.SELECTED } else { 0 }, label)
+        icon(mut v, s, glyph, box, size)
+        if key == "repeat" && active && s.live.repeat == "one" {
             v.row("one", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
                 v.text("number", "1", v.style(type_of(8.0, HALF, TEXT)))
             }
@@ -39,87 +44,99 @@ priv fn player_slider(mut v: ui.View<Msg>, action: str, value: f64, limit: f64) 
     v.describe_range(value.to_f32(), 0.0, limit.to_f32(), true, true)
 }
 
+priv fn player_toggle(s: State, expanded: bool) -> Msg {
+    if !expanded { return .Panel("now") }
+    if s.panel.is_empty() { return .Home }
+    .Panel("")
+}
+
+priv fn player_track(mut v: ui.View<Msg>, s: State, compact: bool, box: f32, expanded: bool) {
+    let art = if s.connected { s.live.cover } else { "c01" }
+    let title = if !s.connected { "Night Drive" } else if s.live.title.is_empty() { "YouTube Music" } else { s.live.title }
+    let artist = if s.connected { s.live.artist } else { "Ishaan Verma" }
+    let liked = s.connected && s.live.liked
+    let width: ui.Sizing = if compact || s.connected { .Fill } else { .Hug }
+    v.row("track", ui.Box { w: width, max_w: 340.0, gap: if compact { 8.0 } else { 16.0 }, align: .Center }) { v =>
+        v.on_click(player_toggle(s, expanded))
+        v.describe(0, title)
+        cover(mut v, s, art, if compact { 36.0 } else { 40.0 }, 2.0)
+        v.col("song", ui.Box { w: width, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            line(mut v, "title", title, width, card_type(title, if compact { 14.0 } else { 16.0 }, MEDIUM, TEXT))
+            if !artist.is_empty() {
+                line(mut v, "artist", artist, width, card_type(artist, if compact { 13.0 } else { 15.0 }, REGULAR, 0xaaaaaa))
+            }
+        }
+    }
+    if !compact { v.spacer("gap", px(12.0), px(1.0)) }
+    if !compact { player_control(mut v, s, "dislike", "dislike", "Dislike", box, 21.0, .Command("dislike", "")) }
+    player_control(mut v, s, "heart", if liked { "liked" } else { "heart" }, if liked { "Unlike" } else { "Like" }, box, 21.0, .Command("like", ""), liked)
+    // The bridge opens the track menu in the paired tab for the user to choose an action.
+    player_control(mut v, s, "more", "more", "More actions", box, 22.0, .Command("save", ""))
+}
+
+priv fn player_volume(mut v: ui.View<Msg>, s: State, level: f64) {
+    v.row("volume", ui.Box { w: px(88.0), h: px(36.0), align: .Center }) { v =>
+        if s.connected { player_slider(mut v, "volume", level, 100.0) }
+        v.row("track", ui.Box { h: px(3.0), style: v.style(ui.Style { bg: .Some(ink(0x626262)) }) }) { v =>
+            v.rect("level", ui.Box { w: px(88.0 * (level / 100.0).to_f32()), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(TEXT)) }) })
+        }
+    }
+    v.spacer("space", px(6.0), px(1.0))
+}
+
 fn player(mut v: ui.View<Msg>, s: State, w: f32) {
-    let slim = w < 860.0
-    let tiny = w < 500.0
-    let side = if slim { w - (if tiny { 166.0 } else { 212.0 }) } else { (w - 330.0) * 0.5 }
+    let compact = w < 860.0
+    let tiny = w < 520.0
+    let page = if s.panel.is_empty() { s.live.view } else { s.panel }
+    let expanded = page == "now" || page == "queue" || page == "related" || page == "track"
     let playing = !s.connected || s.live.playing
     let duration = if s.connected { s.live.duration } else { 131.0 }
     let position = if s.connected { s.live.position } else { 48.6 }
     let level = if s.connected { s.live.volume } else { 85.0 }
-    v.stack("bar", ui.Box { h: px(88.0), style: v.style(ui.Style { bg: .Some(ink(0x0e0a0b)) }) }) { v =>
-        let progress = if duration > 0.0 { w * (position / duration).to_f32() } else { 0.0 }
-        v.row("line", ui.Box { h: px(5.0), pad: ui.Insets { top: 2.0 } }) { v =>
-            let gradient = ui.Gradient { from: ink(0x5e0716), to: ink(BRIGHT) }
-            v.rect("on", ui.Box { w: px(progress), h: .Fill, style: v.style(ui.Style { gradient: .Some(gradient) }) })
-            v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x241e20)) }) })
-        }
-        v.row("head", ui.Box { h: px(14.0), pad: ui.Insets { left: std.f32.clamp(progress - 3.5, 0.0, w - 7.0) } }) { v =>
-            if s.connected && duration > 0.0 { player_slider(mut v, "seek", position, duration) }
-            v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BRIGHT)) }) })
-        }
-        v.row("parts", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: 6.0 } }) { v =>
-            let gap: f32 = if tiny { 9.0 } else { 14.0 }
-            v.row("now", ui.Box { w: px(side), gap, align: .Center, pad: ui.Insets { left: if tiny { 12.0 } else { 16.0 } } }) { v =>
-                let art = if s.connected { s.live.cover } else { "c01" }
-                let title = if !s.connected { "Night Drive" } else if s.live.title.is_empty() { "YouTube Music" } else { s.live.title }
-                let artist = if s.connected { s.live.artist } else { "Ishaan Verma" }
-                let width: ui.Sizing = if tiny || s.connected { .Fill } else { .Hug }
-                v.row("track", ui.Box { w: width, gap, align: .Center }) { v =>
-                    v.on_click(.Panel("now"))
-                    cover(mut v, s, art, if tiny { 44.0 } else { 56.0 }, 6.0)
-                    v.col("song", ui.Box { w: width }) { v =>
-                        line(mut v, "title", title, width, card_type(title, 16.0, MEDIUM, TEXT))
-                        line(mut v, "artist", artist, width, card_type(artist, 14.0, REGULAR, DIM))
-                    }
+    let box: f32 = if tiny { 32.0 } else { 40.0 }
+    let side: ui.Sizing = if compact { .Hug } else { px(296.0) }
+    v.stack("bar", ui.Box { h: px(72.0), style: v.style(ui.Style { bg: .Some(ink(0x212121)) }) }) { v =>
+        v.row("parts", ui.Box { h: .Fill, align: .Center }) { v =>
+            v.row("transport", ui.Box { w: side, align: .Center, pad: ui.Insets { left: if compact { 8.0 } else { 20.0 } } }) { v =>
+                player_control(mut v, s, "previous", "previous", "Previous", box, 24.0, .Command("previous", ""))
+                player_control(mut v, s, "button", if playing { "pause" } else { "play" },
+                    if playing { "Pause" } else { "Play" }, if tiny { 40.0 } else { 56.0 },
+                    if tiny { 30.0 } else { 40.0 }, .Command("toggle", ""))
+                player_control(mut v, s, "next", "next", "Next", box, 24.0, .Command("next", ""))
+                if w >= 700.0 {
+                    v.spacer("gap", px(12.0), px(1.0))
+                    v.text("time", "${player_time(position)} / ${player_time(duration)}", v.style(type_of(12.0, REGULAR, 0xaaaaaa)))
                 }
-                if !tiny { player_control(mut v, s, "heart", 36.0, 21.0, .Command("like", ""), s.connected && s.live.liked) }
-                if !slim { player_control(mut v, s, "add", 36.0, 20.0, .Command("save", "")) }
             }
-            v.row("transport", ui.Box { gap: if tiny { 4.0 } else { 10.0 }, align: .Center, justify: .Center }) { v =>
-                if !slim { player_control(mut v, s, "shuffle", 36.0, 21.0, .Command("shuffle", ""), s.connected && s.live.shuffle) }
-                let box: f32 = if tiny { 32.0 } else { 40.0 }
-                player_control(mut v, s, "previous", box, 29.0, .Command("previous", ""))
-                v.col("button", ui.Box { w: px(42.0), h: px(42.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(TEXT)) }) }) { v =>
-                    v.on_click(.Command("toggle", ""))
-                    v.describe(0, if playing { "Pause" } else { "Play" })
-                    if playing {
-                        icon(mut v, s, "pause", 42.0, 18.0)
-                    } else {
-                        v.canvas_static("play", ui.Size { w: 18.0, h: 18.0 }) { c =>
-                            c.tri_solid(ui.canvas.Pt.new(4.0, 1.0), ui.canvas.Pt.new(17.0, 9.0), ui.canvas.Pt.new(4.0, 17.0), ink(BACK), 0)
-                        }
-                    }
+            v.row("now", ui.Box { align: .Center, justify: .Center }) { v =>
+                if !expanded || w >= 1000.0 { player_track(mut v, s, compact, box, expanded) }
+                if expanded {
+                    player_control(mut v, s, "queue", "queue", "Queue", box, 21.0, .Panel("queue"))
+                    player_control(mut v, s, "lyrics", "lyrics", "Lyrics", box, 21.0, .Command("lyrics", ""))
+                    player_control(mut v, s, "visuals", "visuals", "Open YouTube Music", box, 21.0, .Command("show", ""))
                 }
-                player_control(mut v, s, "next", box, 29.0, .Command("next", ""))
-                if !slim {
+            }
+            v.row("more", ui.Box { w: side, align: .Center, justify: .End, pad: ui.Insets { right: if compact { 8.0 } else { 16.0 } } }) { v =>
+                if !compact || (expanded && w >= 560.0) { player_volume(mut v, s, level) }
+                if !tiny || expanded {
+                    player_control(mut v, s, "sound", "sound", if level == 0.0 { "Unmute" } else { "Mute" }, box, 22.0, .Command("mute", ""), level == 0.0)
+                }
+                if w >= 720.0 || expanded {
                     let repeating = s.connected && (s.live.repeat == "all" || s.live.repeat == "one")
-                    player_control(mut v, s, "repeat", 36.0, 21.0, .Command("repeat", ""), repeating)
+                    player_control(mut v, s, "repeat", "repeat", "Repeat", box, 22.0, .Command("repeat", ""), repeating)
+                    player_control(mut v, s, "shuffle", "shuffle", "Shuffle", box, 22.0, .Command("shuffle", ""), s.connected && s.live.shuffle)
                 }
+                if !compact { v.spacer("gap", px(12.0), px(1.0)) }
+                player_control(mut v, s, "now", if expanded { "down" } else { "up" },
+                    if expanded { "Collapse player" } else { "Expand player" },
+                    if compact { box } else { 48.0 }, 24.0, player_toggle(s, expanded))
             }
-            if slim {
-                player_control(mut v, s, "queue", 44.0, 19.0, .Panel("queue"), s.panel == "queue")
-            } else {
-                v.row("more", ui.Box { w: px(side), pad: ui.Insets { right: 18.0 }, gap: 2.0, align: .Center, justify: .End }) { v =>
-                    if w >= 1200.0 {
-                        v.text("time", "${player_time(position)} / ${player_time(duration)}", v.style(type_of(14.0, REGULAR, 0x8b7f81)))
-                        v.spacer("gap", px(8.0), px(1.0))
-                    }
-                    player_control(mut v, s, "now", 36.0, 20.0, .Panel("now"), s.panel == "now")
-                    player_control(mut v, s, "lyrics", 36.0, 20.0, .Command("lyrics", ""))
-                    player_control(mut v, s, "queue", 36.0, 20.0, .Panel("queue"), s.panel == "queue")
-                    player_control(mut v, s, "visuals", 36.0, 20.0, .Command("show", ""))
-                    v.spacer("space", px(6.0), px(1.0))
-                    player_control(mut v, s, "sound", 32.0, 20.0, .Command("mute", ""), level == 0.0)
-                    let volume = std.f32.min(92.0, side - 218.0)
-                    v.row("volume", ui.Box { w: px(volume), h: px(32.0), align: .Center }) { v =>
-                        if s.connected { player_slider(mut v, "volume", level, 100.0) }
-                        v.row("track", ui.Box { h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x322d2e)) }) }) { v =>
-                            v.rect("level", ui.Box { w: px(volume * (level / 100.0).to_f32()), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(TEXT)) }) })
-                        }
-                    }
-                }
-            }
+        }
+        let progress = if duration > 0.0 { w * (position / duration).to_f32() } else { 0.0 }
+        v.row("head", ui.Box { h: px(12.0) }) { v =>
+            if s.connected && duration > 0.0 { player_slider(mut v, "seek", position, duration) }
+            v.rect("on", ui.Box { w: px(progress), h: px(3.0), style: v.style(ui.Style { bg: .Some(ink(0xff0000)) }) })
+            v.rect("off", ui.Box { h: px(3.0), style: v.style(ui.Style { bg: .Some(ink(0x505050)) }) })
         }
     }
 }

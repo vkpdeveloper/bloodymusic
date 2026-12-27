@@ -2,7 +2,7 @@
 
 A native YouTube Music desktop client built with [Blood](https://blood-lang.org/) for Windows, Linux and macOS on Apple silicon and Intel.
 
-Bloody Music controls one YouTube Music tab in your browser. The desktop window shows Home, your library, search results, the queue and Now Playing. Audio stays in the YouTube Music tab. The app starts with a sample library until you connect.
+The native Home and Explore screens use sample data. Sign in, Library, search and playback links open in your default browser. Google handles authentication and YouTube Music plays the audio. The desktop app does not receive a Google session from this flow.
 
 ## Get the app
 
@@ -14,22 +14,15 @@ Download the artifact for your platform from a successful [Desktop build](https:
 
 These are development builds. The Mac app uses an ad hoc signature and is not notarized. The Windows executable is unsigned.
 
-## Connect YouTube Music
+## Use YouTube Music
 
-1. Open **Sign in** in Bloody Music. Select **Open extension folder**.
-2. In your default browser, open `chrome://extensions` (Chrome) or `edge://extensions` (Edge). Turn on **Developer mode**, choose **Load unpacked** and select that folder. Keep the folder in place.
-3. Select **Connect** in Bloody Music. Confirm the prompt in the new YouTube Music tab only if the six characters match the ones in the app.
-4. You can browse as a guest or sign in with Google in that tab. To sign up, choose **Create account** on Google's sign-in screen. Return to the app after signing in. Keep the paired tab open.
+Choose **Sign in** to open Google's sign-in page. You can also create a Google account there. No extension or pairing code is required. Open **Library** to see your saved music on YouTube Music.
 
-Search with Ctrl+L (Command+L on Mac), then press Enter. You can also paste a YouTube Music link. Select a card to open it, use the bottom bar for playback, or open the queue with Ctrl+J (Command+J on Mac). Some browser sessions require starting playback in the tab first.
+Use Ctrl+L (Command+L on Mac) to search or paste a YouTube Music link, then press Enter. While typing, the desktop window filters the sample library. Selecting a sample title searches for it on YouTube Music.
 
-**Account → Disconnect** clears the app's session and restores the sample library. The browser stays signed in. Connect again after restarting the app or closing the paired tab. The extension only needs installing once.
+## Development status
 
-### What the connection shares
-
-The extension reads the account label, visible shelves, sidebar, queue, thumbnails and playback state from the paired tab. It sends these over an authenticated local connection to the app. It has no permission to read cookies. The app keeps this data in memory. Passwords, audio and Google sign-in stay in your browser.
-
-Only items loaded by YouTube Music are available. Open **Your library** to populate more entries. The desktop shows up to 80 sidebar items, 80 queue entries and 10 shelves of up to 30 cards per update. Site changes can affect which links and controls work. The extension currently targets Chrome and Edge.
+Native account sync needs a supported API integration. Google sign-in alone does not make your library or listening history available to this app. The repository also contains an experimental tab extension and local bridge for development. Both are inactive by default. They rely on reading the website and controlling the player, which can conflict with [YouTube's terms](https://www.youtube.com/static?template=terms). The standard sign-in flow does not use them.
 
 ## Build from source
 

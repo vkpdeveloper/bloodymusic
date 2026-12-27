@@ -3,7 +3,7 @@ namespace bloodymusic
 const ASSETS: str = "app/bloodymusic"
 
 fn load_assets(mut sh: ui.Window, mut s: State) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
-    for (slot, file, weight) in [(TITLE, "serif-title", 0u8), (REGULAR, "geist-regular", 0), (MEDIUM, "geist-medium", 1), (HALF, "geist-half", 2)] {
+    for (slot, file, weight) in [(TITLE, "roboto-title", 2u8), (REGULAR, "roboto-regular", 0), (MEDIUM, "roboto-medium", 1), (HALF, "roboto-bold", 2), (WORDMARK, "roboto-condensed", 2)] {
         let path = std.sys.Fs.resolve("$ASSETS/fonts/$file.ttf") catch { std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("Could not resolve the path to $file.ttf")
             return false
@@ -50,6 +50,9 @@ pub fn main() -> u8 {
         if !sh.is_open() { return 2 }
         defer sh.close()
         let s = demo()
+        for arg in std.os.args() {
+            if arg == "--experimental-bridge" { s.bridge = true }
+        }
         if !load_assets(mut sh, mut s) { return 3 }
         let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
         defer scene.close()

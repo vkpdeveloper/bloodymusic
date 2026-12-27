@@ -7,7 +7,7 @@ fn demo() -> State {
     let movie = Card { name: "songs that feel like the end of a film nobody else in the room has seen", cover: "c14" }
     let video = Card { name: "for the video", cover: "c15", pinned: true }
     let album = Card { name: "Hemoglobin", cover: "c01", kind: .Albums }
-    let discover = Card { name: "Discover Weekly", note: "30 songs you may not know yet", cover: "c13" }
+    let discover = Card { name: "Unwind", note: "30 songs you may not know yet", cover: "c13" }
     let artists = [Card { name: name.clone(), cover: cover.clone(), kind: .Artists, note: "Artist" } for (name, cover) in [
         ("Nova Kline", "c02"), ("ミドリ", "c11"), ("DJ Hemo", "c20"), ("Mara Voss", "c17"),
         ("Vela", "c19"), ("Arterial", "c03"), ("Kid Crimson", "c06"), ("Black Orchard", "c15"),
@@ -19,12 +19,12 @@ fn demo() -> State {
         ("Cloud Nine", "c22", "2015, Black Orchard"), ("Grayscale", "c05", "2013, Nova Kline"),
     ]]
     let mixes: Vec<Card> = [
-        Card { name: "Daily Mix 1", note: "Nova Kline, Vela, Low Pulse", cover: "c02" },
-        Card { name: "Daily Mix 2", note: "Ishaan Verma, Ananya Rao", cover: "c03" }, discover.clone(),
-        Card { name: "Release Radar", note: "New from artists you follow", cover: "c07" },
-        Card { name: "On Repeat", note: "What you can't put down", cover: "c01" },
-        Card { name: "Daily Mix 3", note: "ミドリ, 夜行性, Juno Park", cover: "c09" },
-        Card { name: "Repeat Rewind", note: "What you couldn't put down", cover: "c18" },
+        Card { name: "Bollywood Romance", note: "Nova Kline, Vela, Low Pulse", cover: "c02" },
+        Card { name: "Soft Pop Hits", note: "Ishaan Verma, Ananya Rao", cover: "c03" }, discover.clone(),
+        Card { name: "Ishq", note: "New from artists you follow", cover: "c07" },
+        Card { name: "Indie Love", note: "What you can't put down", cover: "c01" },
+        Card { name: "Mellow Mornings", note: "ミドリ, 夜行性, Juno Park", cover: "c09" },
+        Card { name: "After Hours", note: "What you couldn't put down", cover: "c18" },
     ]
     let recent: Vec<Card> = [
         liked.clone(), night.clone(), Card { name: "coding at 3am", cover: "c16" },
@@ -38,9 +38,28 @@ fn demo() -> State {
         recent[2].clone(), recent[3].clone(), Card { name: "The Loudness Wars", cover: "c09", kind: .Podcasts },
         artists[2].clone(), artists[4].clone(),
     ]
+    let tracks = [Card { name: title.clone(), note: artist.clone(), kind: .All, cover: art.clone() } for (title, artist, art) in [
+        ("Midnight on Marine Drive", "Nova Kline  •  Neon Hours", "c19"),
+        ("Kite Strings", "Ananya Rao, Ishaan Verma  •  Paper Sky", "c17"),
+        ("City Lights", "The Paper Lungs  •  White Room Tapes", "c07"),
+        ("After the Rain", "Vela  •  Monsoon Letters", "c12"),
+        ("Goa in June", "Ishaan Verma  •  Coastlines", "c22"),
+        ("Strawberry Fields at Dawn", "Mara Voss  •  Intervals", "c03"),
+        ("Copper Skies", "The Red Hours  •  Last Light", "c14"),
+        ("Velvet Nights", "Black Orchard  •  Cloud Nine", "c05"),
+        ("The Other Side", "Kid Crimson  •  Slow Motion", "c06"),
+        ("Under the Bridge", "Low Pulse  •  Eastbound", "c01"),
+        ("Deep Water", "Ananya Rao  •  Deep Water", "c02"),
+        ("Good Company", "Arterial  •  Mango Season", "c16"),
+        ("Half a World Away", "Nova Kline  •  Grayscale", "c15"),
+        ("Last Light", "The Red Hours  •  Last Light", "c09"),
+        ("Blue Hour", "Vela  •  Études", "c11"),
+        ("Riverside", "Mara Voss  •  Intervals", "c18"),
+    ]]
     State { library, recent, shelves: [
-        Shelf { name: "Made for you", cards: mixes },
-        Shelf { name: "New releases", cards: releases },
+        Shelf { name: "Song mixes", cards: tracks },
+        Shelf { name: "Cosy season", cards: mixes },
+        Shelf { name: "New albums and singles", cards: releases },
         Shelf { name: "Artists you follow", cards: artists },
     ] }
 }

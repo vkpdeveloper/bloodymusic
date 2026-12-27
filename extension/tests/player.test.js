@@ -15,9 +15,16 @@ function element(children = {}, attributes = {}, selectors = []) {
   };
 }
 
-function player({ bar, media, rows = [], href = origin } = {}) {
-  const document = element({ "ytmusic-player-bar": bar, "ytmusic-player video": media });
-  document.querySelectorAll = (css) => css.includes("ytmusic-player-queue-item") ? rows : [];
+function player({ bar, media, rows = [], tabs = [], cast, expand, href = origin } = {}) {
+  const document = element({
+    "ytmusic-player-bar": bar, "ytmusic-player video": media,
+    "ytmusic-nav-bar #cast-button": cast, "ytmusic-player-bar .expand-button": expand,
+  });
+  document.querySelectorAll = (css) => {
+    if (css.includes("ytmusic-player-queue-item")) return rows;
+    if (css.includes("ytmusic-player-page [role=tab]")) return tabs;
+    return [];
+  };
   const context = { document, location: new URL(href), URL };
   runInNewContext(script, context);
   return context.bloodyPlayer;
@@ -64,7 +71,8 @@ test("commands click only enabled player controls", () => {
   const children = {};
   const buttons = {
     toggle: "#play-pause-button", next: ".next-button", previous: ".previous-button",
-    shuffle: ".shuffle", repeat: ".repeat", like: "#button-shape-like button", mute: "#volume-button",
+    shuffle: ".shuffle", repeat: ".repeat", like: "#button-shape-like button",
+    dislike: "#button-shape-dislike button", mute: "#volume-button",
   };
   const { command } = player({ bar: element(children) });
   for (const [action, selector] of Object.entries(buttons)) {
@@ -75,6 +83,41 @@ test("commands click only enabled player controls", () => {
   assert.equal(command("next", ""), false);
   assert.equal(command("constructor", ""), false);
   assert.deepEqual(clicks, Object.keys(buttons));
+});
+
+test("cast uses the site's enabled Cast button", () => {
+  let clicks = 0;
+  const cast = { ...element(), click: () => clicks++ };
+  assert.equal(player({ cast }).command("cast", ""), true);
+  assert.equal(player({ cast: element({}, {}, ["[disabled]"]) }).command("cast", ""), false);
+  assert.equal(player({ cast: { ...cast, checkVisibility: () => false } }).command("cast", ""), false);
+  assert.equal(clicks, 1);
+  for (const action of ["cast", "dislike", "lyrics"]) assert.equal(player().command(action, ""), false);
+});
+
+test("lyrics finds the named tab and leaves the player alone when unavailable", () => {
+  const clicks = [];
+  const expand = { ...element(), click: () => clicks.push("expand") };
+  const tabs = ["Up next", "Related"].map(textContent => ({ ...element(), textContent }));
+  const { command } = player({ tabs, expand });
+  assert.equal(command("lyrics", ""), false);
+  tabs.push({ ...element({}, {}, ['[aria-disabled="true"]']), textContent: "LYRICS" });
+  assert.equal(command("lyrics", ""), false);
+  tabs[2] = { ...element(), textContent: "LYRICS", click: () => clicks.push("lyrics") };
+  assert.equal(command("lyrics", ""), true);
+  assert.deepEqual(clicks, ["expand", "lyrics"]);
+});
+
+test("localized lyrics uses the middle tab only in the player's three-tab strip", () => {
+  const clicks = [];
+  const tabs = ["À suivre", "Paroles", "Titres similaires"].map(textContent => ({
+    ...element({}, {}, ["#tabs [role=tab]"]), textContent, click: () => clicks.push(textContent),
+  }));
+  const { command } = player({ tabs });
+  assert.equal(command("lyrics", ""), true);
+  tabs.pop();
+  assert.equal(command("lyrics", ""), false);
+  assert.deepEqual(clicks, ["Paroles"]);
 });
 
 test("media controls clamp inputs and reject invalid or unavailable operations", () => {

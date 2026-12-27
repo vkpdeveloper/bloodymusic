@@ -71,6 +71,56 @@ uint64_t bm_folder(void) {
     return open_target("./extension");
 }
 
+static int action_is(const uint8_t *action, uint64_t len, const char *name) {
+    return len == strlen(name) && memcmp(action, name, len) == 0;
+}
+
+uint64_t bm_website(const uint8_t *action, uint64_t action_len, const uint8_t *value, uint64_t value_len) {
+    if (!action) return 0;
+    if (action_is(action, action_len, "signin"))
+        return open_target("https://accounts.google.com/ServiceLogin?service=youtube&continue="
+                           "https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue"
+                           "%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F");
+    if (action_is(action, action_len, "library")) return open_target("https://music.youtube.com/library");
+    if (action_is(action, action_len, "show")) return open_target("https://music.youtube.com/");
+    if (!value || !value_len || value_len > 4096) return 0;
+
+    char url[4097];
+    if (action_is(action, action_len, "open")) {
+        // Include the trailing slash so userinfo, ports and lookalike hosts cannot match.
+        const char origin[] = "https://music.youtube.com/";
+        if (value_len < sizeof(origin) - 1 || memcmp(value, origin, sizeof(origin) - 1)) return 0;
+        for (uint64_t i = sizeof(origin) - 1; i < value_len; ++i) {
+            uint8_t c = value[i];
+            if (c <= 32 || c >= 127 || c == '\\' || c == '#' || c == '"') return 0;
+        }
+        memcpy(url, value, value_len);
+        url[value_len] = 0;
+    } else if (action_is(action, action_len, "search")) {
+        const char prefix[] = "https://music.youtube.com/search?q=";
+        const char hex[] = "0123456789ABCDEF";
+        size_t n = sizeof(prefix) - 1;
+        memcpy(url, prefix, n);
+        for (uint64_t i = 0; i < value_len; ++i) {
+            uint8_t c = value[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+                if (n + 1 >= sizeof(url)) return 0;
+                url[n++] = (char)c;
+            } else {
+                if (n + 3 >= sizeof(url)) return 0;
+                url[n++] = '%';
+                url[n++] = hex[c >> 4];
+                url[n++] = hex[c & 15];
+            }
+        }
+        url[n] = 0;
+    } else {
+        return 0;
+    }
+    return open_target(url);
+}
+
 // Accept only the generated pairing string. No browser data enters a shell command.
 uint64_t bm_browse(const uint8_t *pair, uint64_t len) {
     const char prefix[] = "https://music.youtube.com/#bloodymusic=";

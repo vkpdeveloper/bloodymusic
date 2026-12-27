@@ -2,6 +2,7 @@ namespace bloodymusic
 
 extern service Desktop {
     fn prepare() = "bm_prepare"
+    fn website(action: [u8], value: [u8]) -> u64 = "bm_website"
     fn folder() -> u64 = "bm_folder"
     fn start(mut out: [u8]) -> u64 = "bm_start"
     fn browse(pair: [u8]) -> u64 = "bm_browse"
@@ -66,6 +67,7 @@ priv fn disconnect(mut sh: ui.Window, mut s: State, mut session: Session) needs 
     let sample = demo()
     sample.images = std.mem.take(mut s.images)
     sample.collapsed = s.collapsed
+    sample.bridge = s.bridge
     s = move sample
 }
 
@@ -75,6 +77,14 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
     if changed {
         let commands = std.mem.take(mut s.pending)
         for command in commands {
+            if !s.bridge && !s.connected {
+                s.error = ""
+                if Desktop.website(std.bytes.of_str(command.action), std.bytes.of_str(command.value)) == 0 {
+                    s.error = "Could not open YouTube Music in your browser."
+                    s.panel = "menu"
+                }
+                continue
+            }
             match command.action {
                 "folder" => {
                     if Desktop.folder() == 0 { s.error = "Could not open the extension folder." }

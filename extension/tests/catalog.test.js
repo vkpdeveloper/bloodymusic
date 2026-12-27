@@ -6,7 +6,7 @@ const { runInNewContext } = require("node:vm");
 const script = readFileSync(require.resolve("../catalog.js"), "utf8");
 const origin = "https://music.youtube.com";
 
-function catalog(path, { rows = [], links = [], avatar } = {}) {
+function catalog(path, { rows = [], links = [], avatar, playlistButtons = [], guideButtons = [] } = {}) {
   const actions = [];
   const context = {
     URL,
@@ -18,6 +18,8 @@ function catalog(path, { rows = [], links = [], avatar } = {}) {
         if (selector.startsWith("a[href]")) return links;
         if (selector.includes("ytmusic-two-row-item-renderer")) return rows;
         if (selector.includes("ytmusic-settings-button") && avatar) return [avatar];
+        if (selector.includes("#new-playlist-button")) return playlistButtons;
+        if (selector.includes("ytmusic-guide-renderer") && selector.endsWith(" button")) return guideButtons;
         return [];
       },
     },
@@ -96,10 +98,57 @@ test("open refuses external destinations, non-content routes and pairing fragmen
     "", " ", "javascript:alert(1)", "//example.org/watch?v=one", "https://music.youtube.com.example.org/",
     "https://user@music.youtube.com/", "http://music.youtube.com/", origin + ":8000/library",
     origin + "/redirect?q=example.org", origin + "/logout", origin + "/#bloodymusic=bad",
+    origin + "/history/extra", origin + "/charts#bloodymusic=bad", origin + "/new_releases_other",
+    "https://example.org/moods_and_genres",
   ]) {
     assert.equal(command("open", url), false, url);
   }
   assert.deepEqual(actions, []);
+});
+
+test("explore and the four browse destinations open on YouTube Music", () => {
+  const { command, actions } = catalog("/");
+  assert.equal(command("explore", ""), true);
+  const paths = ["/history", "/new_releases", "/charts", "/moods_and_genres"];
+  for (const path of paths) {
+    assert.equal(command("open", origin + path), true);
+    assert.equal(catalog(path).snapshot().view, path.slice(1));
+  }
+  assert.deepEqual(actions, ["/explore", ...paths].map(path => origin + path));
+});
+
+test("snapshots distinguish navigation views and collection types", () => {
+  for (const [path, view] of Object.entries({
+    "/": "home", "/browse/FEmusic_home": "home",
+    "/explore": "explore", "/browse/FEmusic_explore": "explore",
+    "/library": "library", "/library/UCexample": "library", "/browse/FEmusic_library_landing": "library",
+    "/search?q=test": "search", "/browse/FEmusic_search": "search",
+    "/playlist?list=PL1": "playlist", "/browse/VLPL1": "playlist",
+    "/browse/MPRE1": "album", "/playlist?list=OLAK5uy1": "album",
+    "/browse/UC1": "artist", "/channel/UC1": "artist", "/browse/MPSP1": "podcast",
+  })) {
+    assert.equal(catalog(path).snapshot().view, view, path);
+  }
+});
+
+test("newPlaylist opens only a visible, enabled creation control", () => {
+  let clicks = 0;
+  const button = { closest: () => null, querySelector: () => null, click: () => clicks++ };
+  const playlistButtons = [];
+  const { command, actions } = catalog("/", { playlistButtons });
+  assert.equal(command("newPlaylist", ""), false);
+  playlistButtons.push({ ...button, checkVisibility: () => false });
+  assert.equal(command("newPlaylist", ""), false);
+  playlistButtons.push({ ...button, closest: css => css.includes("[disabled]") ? button : null });
+  assert.equal(command("newPlaylist", ""), false);
+  playlistButtons.pop();
+  playlistButtons.push(button);
+  assert.equal(command("newPlaylist", ""), true);
+  assert.equal(clicks, 1);
+  assert.deepEqual(actions, []);
+  const guideButtons = [{ ...button, textContent: "New playlist" }];
+  assert.equal(catalog("/", { guideButtons }).command("newPlaylist", ""), true);
+  assert.equal(clicks, 2);
 });
 
 test("commands prefer site links and safely encode fallback searches", () => {

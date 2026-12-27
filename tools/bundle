@@ -28,7 +28,8 @@ case "$platform" in
         mkdir -p "$app/Contents/MacOS"
         bin="$app/Contents/MacOS/BloodyMusic"
         lipo -create out/bloodymusic out/bloodymusic-intel -output "$bin"
-        lipo "$bin" -verify_arch arm64 x86_64
+        lipo "$bin" -verify_arch arm64
+        lipo "$bin" -verify_arch x86_64
         cp tools/Info.plist "$app/Contents/"
         ;;
 esac

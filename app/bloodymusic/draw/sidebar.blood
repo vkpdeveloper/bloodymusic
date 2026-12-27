@@ -1,128 +1,94 @@
 namespace bloodymusic
 
 fn sidebar(mut v: ui.View<Msg>, s: State, w: f32) {
-    let small = w == 76.0
-    let signed_in = s.connected && !s.live.account.is_empty()
-    let library_active = s.connected && s.live.view == "library"
-    let hover = v.style(ui.Style { radius: 6.0, hover_bg: .Some(ink(0x1a1919)) })
-    v.col("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x070505)) }) }) { v =>
-        v.col("nav", ui.Box { h: px(92.0), pad: ui.Insets { left: 10.0, right: 10.0, top: 46.0 } }) { v =>
-            let home = v.style(ui.Style { radius: 8.0, bg: .Some(ink(if library_active { 0x070505 } else { 0x171616 })), hover_bg: .Some(ink(0x211f1f)) })
-            v.row("home", ui.Box { h: px(40.0), align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: home }) { v =>
-                v.on_click(.Home)
-                v.describe(0u8, "Home")
-                icon(mut v, s, "home", 22.0, 19.0)
-                if !small { line(mut v, "name", "Home", .Fill, type_of(16.0, HALF, TEXT)) }
-            }
-        }
-        v.row("heading", ui.Box { h: px(42.0), align: .Center, justify: .Center, gap: 2.0, pad: ui.Insets.xy(12.0, 0.0) }) { v =>
-            v.row("toggle", ui.Box { w: .Hug, style: hover }) { v =>
-                if v.width() >= 800.0 {
-                    v.on_click(.ToggleLibrary)
-                    v.describe(0u8, if small { "Expand library" } else { "Collapse library" })
+    let compact = w < 100.0
+    let guest = !s.connected || s.live.account.trim().is_empty()
+    let page = if !s.panel.is_empty() { s.panel } else if !s.query.is_empty() { "search" } else { s.live.view }
+    let border = v.style(ui.Style { bg: .Some(ink(0x282828)) })
+    v.row("side", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x030303)) }) }) { v =>
+        let inset: f32 = if compact { 4.0 } else { 8.0 }
+        v.col("nav", ui.Box { h: .Fill, pad: ui.Insets { top: 8.0, left: inset, right: inset - 1.0 } }) { v =>
+            for (key, label) in [("home", "Home"), ("explore", "Explore"), ("library", "Library")] {
+                let selected = page == key || (key == "home" && page.is_empty())
+                let style = v.style(ui.Style {
+                    radius: 8.0
+                    bg: .Some(ink(if selected { 0x1c1c1c } else { 0x030303 }))
+                    hover_bg: .Some(ink(if selected { 0x333333 } else { 0x181818 }))
+                })
+                if compact {
+                    v.col(key, ui.Box { h: px(66.0), align: .Center, justify: .Center, gap: 5.0, style }) { v =>
+                        icon(mut v, s, key, 24.0, 24.0)
+                        v.text("label", label, v.style(type_of(10.0, REGULAR, 0xffffff)))
+                    }
                 } else {
-                    v.on_click(if signed_in { .Command("library", "") } else { .Panel("account") })
-                    v.describe(0u8, "Your library")
-                }
-                icon(mut v, s, "library", 34.0, 18.0)
-            }
-            if !small {
-                v.row("browse", ui.Box { h: px(34.0), align: .Center }) { v =>
-                    v.on_click(if signed_in { .Command("library", "") } else { .Panel("account") })
-                    line(mut v, "title", "Your library", .Fill, type_of(16.0, HALF, if library_active { BRIGHT } else { TEXT }))
-                }
-                v.row("add", ui.Box { w: .Hug, style: hover }) { v =>
-                    v.on_click(if signed_in { .Search } else { .Panel("account") })
-                    v.describe(0u8, if signed_in { "Find music" } else { "Sign in" })
-                    icon(mut v, s, "plus", 32.0, 18.0)
-                }
-            }
-        }
-        if !small { filters(mut v, s) }
-        v.scroll("library", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
-            let empty = true
-            for i in 0..s.library.len() {
-                let c = s.library[i]
-                if !small && s.filter != .All && s.filter != c.kind { continue }
-                empty = false
-                let pad = if small { 16.0f32 } else { 18.0 }
-                v.row_ix(i, ui.Box { h: px(if small { 60.0 } else { 35.0 }), align: .Center, pad: ui.Insets.xy(pad, 0.0), style: hover }) { v =>
-                    v.on_click(.Open(c.clone()))
-                    v.describe(0u8, c.name)
-                    if small {
-                        let art = if c.cover == "liked" || s.images.contains(c.cover) { c.cover } else { "folder" }
-                        cover(mut v, s, art, 44.0, 5.0)
-                    } else {
-                        library_row(mut v, s, c, w - 36.0)
+                    v.row(key, ui.Box { h: px(48.0), align: .Center, gap: 20.0, pad: ui.Insets.xy(16.0, 0.0), style }) { v =>
+                        icon(mut v, s, key, 24.0, 24.0)
+                        line(mut v, "label", label, .Fill, type_of(16.0, if selected { MEDIUM } else { REGULAR }, 0xffffff))
                     }
                 }
+                v.on_click(if key == "home" { .Home } else { .Panel(key.clone()) })
+                v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
             }
-            if empty {
-                v.row("empty", ui.Box { h: px(40.0), align: .Center, justify: .Center, style: hover }) { v =>
-                    let filtered = !small && s.filter != .All
-                    if filtered { v.on_click(.Filter(.All)) }
-                    else if signed_in { v.on_click(.Command("library", "")) }
-                    else { v.on_click(.Panel("account")) }
-                    let label = if filtered { "Show all" } else if signed_in { "Library" } else { "Sign in" }
-                    v.text("label", label, v.style(type_of(14.0, MEDIUM, DIM)))
+            if !compact {
+                v.col("actions", ui.Box { pad: ui.Insets { top: 24.0, left: 16.0, right: 16.0 }, gap: 24.0 }) { v =>
+                    v.rect("divider", ui.Box { h: px(1.0), style: border })
+                    let button = v.style(ui.Style {
+                        corners: .Capsule
+                        bg: .Some(ink(0x1c1c1c))
+                        hover_bg: .Some(ink(0x383838))
+                    })
+                    v.row("playlist", ui.Box { h: px(36.0), gap: 8.0, align: .Center, justify: .Center, style: button }) { v =>
+                        if guest {
+                            v.on_click(.Panel("account"))
+                            v.text("label", "Sign in", v.style(type_of(14.0, MEDIUM, 0xf1f1f1)))
+                        } else {
+                            v.on_click(.Command("newPlaylist", ""))
+                            icon(mut v, s, "plus", 20.0, 20.0)
+                            v.text("label", "New playlist", v.style(type_of(14.0, MEDIUM, 0xffffff)))
+                        }
+                    }
+                }
+                if guest {
+                    v.col("info", ui.Box { pad: ui.Insets { top: 8.0, left: 16.0, right: 16.0 } }) { v =>
+                        let style = v.style(type_of(12.0, REGULAR, 0x909090))
+                        v.text_box("first", "Sign in to create and share playlists,", .Fill, px(18.0), style)
+                        v.text_box("next", "get personalised recommendations", .Fill, px(18.0), style)
+                        v.text_box("last", "and more.", .Fill, px(18.0), style)
+                    }
+                } else {
+                    v.spacer("gap", .Fill, px(16.0))
+                    sidebar_playlists(mut v, s)
+                }
+            }
+        }
+        v.rect("edge", ui.Box { w: px(1.0), h: .Fill, style: border })
+    }
+}
+
+priv fn sidebar_playlists(mut v: ui.View<Msg>, s: State) {
+    let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ink(0x1a1a1a)) })
+    v.scroll("items", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+        for i in 0..s.library.len() {
+            let c = s.library[i]
+            let author = if !c.note.is_empty() { c.note } else {
+                match c.kind {
+                    .Playlists => if !s.live.account.is_empty() { s.live.account } else { "Playlist" }
+                    .Albums => "Album"
+                    .Artists => "Artist"
+                    .Podcasts => "Podcast"
+                    .Folder => "Folder"
+                    .All => "Song"
+                }
+            }
+            v.col_ix(i, ui.Box { h: px(56.0), justify: .Center, pad: ui.Insets.xy(16.0, 0.0), gap: 2.0, style }) { v =>
+                v.on_click(.Open(c.clone()))
+                v.describe(0u8, c.name)
+                line(mut v, "title", c.name, .Fill, card_type(c.name, 14.0, MEDIUM, 0xffffff))
+                v.row("meta", ui.Box { align: .Center, gap: 4.0 }) { v =>
+                    if c.pinned { icon(mut v, s, "pin", 12.0, 12.0) }
+                    line(mut v, "by", author, .Fill, card_type(author, 12.0, REGULAR, 0xaaaaaa))
                 }
             }
         }
     }
-}
-
-fn filters(mut v: ui.View<Msg>, s: State) {
-    v.row("filters", ui.Box { h: px(38.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
-        for (label, kind) in [("Playlists", Kind.Playlists), ("Podcasts", .Podcasts), ("Albums", .Albums), ("Artists", .Artists)] {
-            let active = s.filter == kind
-            let font = ui.Font.aligned(13.0, MEDIUM, .Center)
-            let w = std.f32.ceil(v.measure_text(label, font)) + 20.0
-            let st = v.style(ui.Style { corners: .Capsule,
-                bg: .Some(ink(if active { TEXT } else { 0x1a1919 })), hover_bg: .Some(ink(if active { 0xffffff } else { 0x292727 })) })
-            v.row(label, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center, style: st }) { v =>
-                v.on_click(.Filter(kind))
-                let text = v.style(ui.Style { font, color: .Some(ink(if active { BACK } else { TEXT })) })
-                v.text_box("label", label, px(w - 18.0), px(19.0), text)
-            }
-        }
-    }
-    v.row("tools", ui.Box { h: px(48.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 20.0 } }) { v =>
-        v.row("find", ui.Box { w: .Hug }) { v =>
-            v.on_click(.Search)
-            icon(mut v, s, "search", 34.0, 17.0)
-        }
-        v.space()
-        v.row("sort", ui.Box { w: .Hug, h: px(34.0), align: .Center, gap: 8.0 }) { v =>
-            v.on_click(.ToggleSort)
-            v.text("order", if s.alphabetical { "Alphabetical" } else { "Recents" }, v.style(type_of(14.0, REGULAR, DIM)))
-            icon(mut v, s, "lines", 18.0, 15.0)
-        }
-    }
-}
-
-fn library_row(mut v: ui.View<Msg>, s: State, c: Card, room: f32) {
-    let playing = c.playing
-    let folder = c.kind == .Folder
-    if folder || c.pinned {
-        icon(mut v, s, if folder { "folder" } else { "pin" }, 16.0, 13.0)
-        v.spacer("gap", px(8.0), px(1.0))
-    }
-    let kind = match c.kind {
-        .Albums => if c.ep { "EP" } else { "Album" }
-        .Artists => "Artist"
-        .Podcasts => "Podcast"
-        .Folder => "Folder"
-        .Playlists => "Playlist"
-        .All => "Song"
-    }
-    let tail = if s.filter == .All { "  •  $kind" } else { "" }
-    let main = card_type(c.name, 16.0, REGULAR, if playing { BRIGHT } else { TEXT })
-    let sub = type_of(14.0, REGULAR, DIM)
-    let rest = room - (if folder || c.pinned { 24.0 } else { 0.0 }) - (if playing || folder { 22.0 } else { 0.0 })
-    let aside = std.f32.ceil(v.measure_text(tail, sub.font)) + 1.0
-    let width = std.f32.min(rest - aside, std.f32.ceil(v.measure_text(c.name, main.font)) + 1.0)
-    line(mut v, "name", c.name, px(width), main)
-    if !tail.is_empty() { line(mut v, "kind", tail, px(aside), sub) }
-    v.space()
-    if playing || folder { icon(mut v, s, if playing { "playing" } else { "expand" }, 18.0, 14.0) }
 }

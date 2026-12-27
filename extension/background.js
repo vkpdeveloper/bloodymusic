@@ -120,7 +120,7 @@ chrome.runtime.onConnect.addListener((port) => {
       if (closed) return;
       failures = 0;
       if (command?.expired) return forgetPair();
-      if (["signin", "show", "save", "lyrics"].includes(command?.action)) {
+      if (["signin", "show", "save", "lyrics", "newPlaylist", "cast"].includes(command?.action)) {
         const tab = await chrome.tabs.update(tabId, { active: true });
         if (!closed) await chrome.windows.update(tab.windowId, { focused: true });
         if (command.action === "show") return;

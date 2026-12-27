@@ -5,21 +5,19 @@ priv fn step(mut scene: ui.Scene<Msg>, mut s: State, event: ui.Input) {
     let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
 }
 
-test "the library filters independently of Home and can be restored" {
+test "sidebar switches between Explore, Library and Home" {
     let s = demo()
     let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
-    let side = ui.key("window").child("up").child("side")
-    let albums = side.child("filters").child("Albums")
-    let liked = side.child("library").index(0)
-    assert scene.rect_of(liked) is .Some(_)
-    step(mut scene, mut s, .Activate { id: albums })
-    assert s.filter == .Albums
-    assert scene.rect_of(liked) is .None
-    step(mut scene, mut s, .Activate { id: albums })
-    assert s.filter == .All
-    assert scene.rect_of(liked) is .Some(_)
+    let nav = ui.key("window").child("up").child("side").child("nav")
+    for page in ["explore", "home"] {
+        step(mut scene, mut s, .Activate { id: nav.child(page) })
+        if page == "home" { assert s.panel.is_empty() } else { assert s.panel == page }
+    }
+    apply_live(mut s, Live { account: "Listener" })
+    step(mut scene, mut s, .Activate { id: nav.child("library") })
+    assert s.pending.len() == 1 && s.pending[0].action == "library"
 }
 
 test "search opens from the keyboard and Escape returns to Home" {
@@ -34,11 +32,12 @@ test "search opens from the keyboard and Escape returns to Home" {
     assert scene.rect_of(page.child("Your library")) is .Some(_)
     step(mut scene, mut s, .Key { key: .Escape })
     assert s.query.is_empty()
-    assert scene.rect_of(page.child("hello")) is .Some(_)
+    assert scene.rect_of(page.child("moods")) is .Some(_)
 }
 
 test "the player stays visible while Home scrolls in a narrow window" {
     let s = demo()
+    s.live.title = "Radio"
     let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
@@ -46,28 +45,25 @@ test "the player stays visible while Home scrolls in a narrow window" {
     let page = window.child("up").child("main").child("body").child("page")
     let bar = window.child("bar")
     let before = scene.rect_of(bar)
-    assert before is .Some(r) && r.y + r.h == 844.0
+    assert before is .Some(r) && r.h == 72.0 && r.y + r.h == 844.0
     step(mut scene, mut s, .Wheel { x: 240.0, y: 300.0, dy: 240.0 })
     assert scene.scroll_of(page) > 0.0
     assert scene.rect_of(bar) == before
 }
 
-test "sign in opens from a narrow window and queues the pairing request" {
+test "sign in opens Google directly without creating a pairing session" {
     let s = demo()
     let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })
-    let main = ui.key("window").child("up").child("main")
-    step(mut scene, mut s, .Activate { id: main.child("top").child("account") })
-    assert s.panel == "account"
-    let actions = main.child("body").child("account").child("content").child("account").child("music").child("actions")
-    step(mut scene, mut s, .Activate { id: actions.child("connect") })
-    assert s.pending.len() == 1 && s.pending[0].action == "connect"
+    step(mut scene, mut s, .Activate { id: ui.key("window").child("top").child("account") })
+    assert s.pending.len() == 1 && s.pending[0].action == "signin"
+    assert s.panel.is_empty() && !s.bridge && !s.connecting && s.code.is_empty()
 }
 
 test "connected search submits once and play sends a browser command" {
     let s = demo()
-    apply_live(mut s, Live { account: "Listener", view: "home" })
+    apply_live(mut s, Live { account: "Listener", view: "home", title: "Radio" })
     let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
     defer scene.close()
     step(mut scene, mut s, .Tick { now_ns: 1 })

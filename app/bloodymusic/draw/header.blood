@@ -1,0 +1,94 @@
+namespace bloodymusic
+
+fn header(mut v: ui.View<Msg>, s: State, w: f32, side: f32) {
+    let compact = w < 520.0
+    let searching = !s.query.is_empty() || s.live.view == "search"
+    if compact && !s.query.is_empty() {
+        v.row("top", ui.Box { h: px(64.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { v =>
+            header_search(mut v, s, w - 32.0)
+        }
+        return
+    }
+    let nav: f32 = if compact { 84.0 } else if w < 800.0 { 176.0 } else { std.f32.max(side, 240.0) }
+    let inset = if w < 800.0 { 0.0f32 } else { (w - nav) * 0.1 - (if searching { 20.0 } else { 4.0 }) }
+    let pad = if compact { 8.0f32 } else if searching && w >= 800.0 { inset - 4.0 } else { inset + 12.0 }
+    let control: f32 = if compact { 30.0 } else { 40.0 }
+    let account = s.live.account.trim()
+    let signed = s.connected && !account.is_empty()
+    let pill: f32 = if signed { 32.0 } else if compact { 64.0 } else { 75.0 }
+    let margin: f32 = if compact { 4.0 } else { 8.0 }
+    let actions = if signed { control * 2.0 } else { control }
+    let width = std.f32.min(480.0, w - nav - inset - actions - margin * 2.0 - pill - pad)
+    let tint = ui.Gradient { from: ink(0x070115), to: ink(0x130408) }
+    let dark = v.style(ui.Style { bg: .Some(ink(0x030303)) })
+    let top = if searching || !s.panel.is_empty() || s.live.view != "home" { dark } else { v.style(ui.Style { gradient: .Some(tint) }) }
+    v.row("top", ui.Box { h: px(64.0), align: .Center, pad: ui.Insets { right: pad }, style: top }) { v =>
+        let menu: f32 = if compact { 40.0 } else { 56.0 }
+        v.row("menu", ui.Box { w: px(menu), h: .Fill, align: .Center, justify: .End, style: dark }) { v =>
+            v.on_click(.ToggleLibrary)
+            v.describe(0, "Toggle navigation")
+            icon(mut v, s, "menu", if compact { 32.0 } else { 40.0 }, 24.0)
+        }
+        v.row("brand", ui.Box { w: px(nav - menu - 1.0), h: .Fill, gap: 3.0, align: .Center, style: dark, pad: ui.Insets { left: if compact { 5.0 } else { 12.0 } } }) { v =>
+            v.on_click(.Home)
+            v.describe(0, "Music home")
+            icon(mut v, s, "music", 24.0, 24.0)
+            if !compact { line(mut v, "name", "Music", .Hug, type_of(19.0, WORDMARK, TEXT)) }
+        }
+        v.rect("divider", ui.Box { w: px(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(if side == nav { 0x292929 } else { 0x030303 })) }) })
+        if inset > 0.0 { v.spacer("gutter", px(inset), px(1.0)) }
+        header_search(mut v, s, width)
+        v.space()
+        v.spacer("before", px(margin), px(1.0))
+        if signed {
+            icon(mut v, s, "cast", control, if compact { 19.0 } else { 23.0 })
+            v.on_click(.Command("cast", ""))
+            v.describe(0, "Cast")
+        }
+        icon(mut v, s, "more", control, 22.0)
+        v.on_click(.Panel("menu"))
+        v.describe(0, "More options")
+        v.spacer("after", px(margin), px(1.0))
+        let pill_style = v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(ink(if signed { 0x7540a8 } else { 0xf1f1f1 })),
+            hover_bg: .Some(ink(if signed { 0x8f54c4 } else { 0xe5e5e5 }))
+        })
+        v.row("account", ui.Box { w: px(pill), h: px(32.0), align: .Center, justify: .Center, style: pill_style }) { v =>
+            v.on_click(.Panel("account"))
+            v.describe(0, if signed { "Account" } else { "Sign in" })
+            let label = if signed { std.text.upper(account[0..std.text.decode_char(account, 0).len]) } else { "Sign in" }
+            let text = card_type(label, if signed { 17.0 } else { 14.0 }, HALF, if signed { 0xffffff } else { 0x101010 })
+            v.text_box("label", label, .Fill, px(22.0), v.style(ui.Style { text_align: .Some(.Center), ..text }))
+        }
+    }
+}
+
+priv fn header_search(mut v: ui.View<Msg>, s: State, width: f32) {
+    let compact = width < 220.0
+    let focused = v.width() < 520.0 && !s.query.is_empty()
+    let tinted = s.query.is_empty() && s.panel.is_empty() && s.live.view == "home"
+    let field = v.style(ui.Style {
+        radius: 8.0, bg: .Some(ink(if focused { 0x030303 } else if tinted { 0x2d2734 } else { 0x282828 })),
+        hover_bg: .Some(ink(0x353535)), border_w: 1.0, border: .Some(ink(if focused { 0x292929 } else { 0x49454f }))
+    })
+    v.row("ask", ui.Box { w: px(width), h: px(42.0), align: .Center, gap: if compact { 6.0 } else { 15.0 }, pad: ui.Insets.xy(if compact { 8.0 } else { 16.0 }, 0.0), style: field }) { v =>
+        if !focused {
+            icon(mut v, s, "search", 22.0, if compact { 18.0 } else { 21.0 })
+            if s.query.trim().is_empty() { v.on_click(.Search) } else { v.on_click(.Submit) }
+            v.describe(0, "Search")
+        }
+        let hint = if width < 380.0 { "Search" } else { "Search songs, albums, artists, podcasts" }
+        let style = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), color: .Some(ink(0xffffff)), caret_ink: .Some(ink(0xffffff)),
+            border_w: 0.0, pad: ui.Insets.xy(0.0, 7.0), font: ui.Font.sized(if compact { 14.0 } else { 16.0 }, REGULAR)
+        })
+        v.field("q", hint, s.query, ui.FieldSpec { h: px(36.0), style }) { move q => .Query(move q) }
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+        if !s.query.is_empty() {
+            icon(mut v, s, "close", 22.0, 19.0)
+            v.on_click(.Query(""))
+            v.describe(0, "Clear search")
+        }
+    }
+}

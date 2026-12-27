@@ -11,8 +11,19 @@
     shuffle: '.shuffle, #shuffle, [aria-label^="Shuffle"], [title^="Shuffle"]',
     repeat: '.repeat, #repeat, [aria-label^="Repeat"], [title^="Repeat"]',
     like: '#button-shape-like button, ytmusic-like-button-renderer .like, #like-button, [aria-label="Like"]',
+    dislike: '#button-shape-dislike button, ytmusic-like-button-renderer .dislike, #dislike-button, [aria-label="Dislike"], [aria-label="Remove dislike"]',
     mute: '#volume-button, #mute-button, button.volume, tp-yt-paper-icon-button.volume, [aria-label="Mute"], [aria-label="Unmute"]',
   };
+  const cast = [
+    "ytmusic-cast-button-renderer button",
+    "ytmusic-cast-button-renderer tp-yt-paper-icon-button",
+    'ytmusic-cast-button-renderer [role="button"]',
+    "ytmusic-nav-bar google-cast-launcher",
+    "ytmusic-nav-bar #cast-button",
+    "ytmusic-nav-bar .cast-button",
+    'ytmusic-nav-bar [aria-label="Cast" i]',
+    'ytmusic-nav-bar [title="Cast" i]',
+  ].join(", ");
 
   function mediaElement() {
     return document.querySelector("ytmusic-player video, ytmusic-player audio, #movie_player video")
@@ -118,6 +129,10 @@
     };
   }
 
+  function enabled(button) {
+    return !!button && !button.matches('[disabled], [aria-disabled="true"], [hidden], [aria-hidden="true"]');
+  }
+
   function command(action, value) {
     if (action === "save") {
       // The user chooses the destination on YouTube Music.
@@ -125,10 +140,23 @@
       menu?.click();
       return !!menu;
     }
+    if (action === "cast") {
+      const button = document.querySelector(cast);
+      if (!enabled(button) || button.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+      button.click();
+      return true;
+    }
     if (action === "lyrics") {
-      const tab = document.querySelectorAll("ytmusic-player-page [role=tab]")[1];
-      if (!tab || tab.matches('[disabled], [aria-disabled="true"]')) return false;
-      document.querySelector("ytmusic-player-bar .expand-button")?.click();
+      const tabs = Array.from(document.querySelectorAll("ytmusic-player-page [role=tab], ytmusic-player-page tp-yt-paper-tab"));
+      let tab = tabs.find(node => node.id === "lyrics-tab"
+        || /^lyrics$/i.test(label(node)) || /^lyrics$/i.test(node.getAttribute("aria-label")));
+      // In other languages, use the middle tab only in the standard three-tab player.
+      if (!tab && tabs.length === 3 && tabs.every(node => node.matches("#tabs [role=tab], #tabs tp-yt-paper-tab"))) {
+        tab = tabs[1];
+      }
+      if (!enabled(tab)) return false;
+      const expand = document.querySelector("ytmusic-player-bar .expand-button");
+      if (enabled(expand) && expand.checkVisibility?.({ visibilityProperty: true }) !== false) expand.click();
       tab.click();
       return true;
     }
@@ -136,7 +164,7 @@
       if (!Object.hasOwn(controls, action)) return false;
       const button = document.querySelector("ytmusic-player-bar")?.querySelector(controls[action]);
       if (button) {
-        if (button.matches('[disabled], [aria-disabled="true"]')) return false;
+        if (!enabled(button)) return false;
         button.click();
         return true;
       }

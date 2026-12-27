@@ -1,0 +1,254 @@
+namespace bloodymusic
+
+fn library_page(mut v: ui.View<Msg>, s: State, width: f32) {
+    if !s.connected || s.live.account.trim().is_empty() {
+        catalog_guest(mut v, s, width, false)
+        return
+    }
+    let chips = [("All", Kind.All), ("Playlists", .Playlists), ("Albums", .Albums), ("Artists", .Artists), ("Podcasts", .Podcasts)]
+    let per_row = if width < 430.0 { 3u64 } else { chips.len() }
+    v.col("filters", ui.Box { gap: 8.0 }) { v =>
+        let first = 0u64
+        while first < chips.len() {
+            v.row_ix(first, ui.Box { gap: 8.0 }) { v =>
+                for i in first..std.num.min(first + per_row, chips.len()) {
+                    let (label, kind) = chips[i]
+                    let active = s.filter == kind
+                    let style = v.style(ui.Style {
+                        radius: 8.0, bg: .Some(ink(if active { 0xffffff } else { 0x262626 })),
+                        hover_bg: .Some(ink(if active { 0xeeeeee } else { 0x393939 }))
+                    })
+                    v.row(label, ui.Box { w: .Hug, h: px(32.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style }) { v =>
+                        v.on_click(.Filter(kind))
+                        v.describe(if active { ui.SELECTED } else { 0 }, label)
+                        v.text("label", label, v.style(type_of(14.0, MEDIUM, if active { 0x000000 } else { 0xffffff })))
+                    }
+                }
+            }
+            first += per_row
+        }
+    }
+    v.row("tools", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 16.0) }) { v =>
+        let sort = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x212121)), hover_bg: .Some(ink(0x383838)) })
+        v.row("sort", ui.Box { w: .Hug, h: px(34.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 8.0, style: sort }) { v =>
+            v.on_click(.ToggleSort)
+            v.text("label", if s.alphabetical { "A to Z" } else { "Recently added" }, v.style(type_of(14.0, MEDIUM, 0xffffff)))
+            icon(mut v, s, "down", 16.0, 16.0)
+        }
+        v.space()
+        let history = v.style(ui.Style { corners: .Circle, hover_bg: .Some(ink(0x262626)) })
+        v.col("history", ui.Box { w: px(40.0), h: px(40.0), style: history }) { v =>
+            v.on_click(.Command("open", "https://music.youtube.com/history"))
+            v.describe(0, "History")
+            icon(mut v, s, "history", 40.0, 24.0)
+        }
+    }
+    let (count, gap, size) = catalog_dimensions(width)
+    let cols = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..count]
+    let empty = true
+    v.grid("cards", ui.Box { gap }, cols) { v =>
+        for i in 0..s.library.len() {
+            let c = s.library[i]
+            if s.filter != .All && c.kind != s.filter { continue }
+            empty = false
+            catalog_tile(mut v, s, i, c, size)
+        }
+    }
+    if empty {
+        line(mut v, "empty", "Nothing here yet", .Fill, type_of(16.0, REGULAR, DIM))
+    }
+}
+
+priv fn catalog_guest(mut v: ui.View<Msg>, s: State, width: f32, history: bool) {
+    let heading = if history { "Sign in to view your history" } else { "Explore your favourites" }
+    let detail = if history { "Revisit old favourites and discover new songs" } else { "Sign in to access tracks that you liked or saved" }
+    v.col("guest", ui.Box { align: .Center, pad: ui.Insets { top: std.f32.min(112.0, v.height() * 0.14) } }) { v =>
+        if history {
+            icon(mut v, s, "historyLarge", 120.0, 120.0)
+            v.spacer("afterIcon", .Fill, px(40.0))
+        }
+        let title = ui.Font.aligned(if width < 255.0 { 17.0 } else { 20.0 }, MEDIUM, .Center)
+        let sub = ui.Font.aligned(if width < 295.0 { 12.0 } else { 14.0 }, REGULAR, .Center)
+        v.text_box("title", heading, .Fill, px(24.0), v.style(ui.Style { font: title, color: .Some(ink(TEXT)) }))
+        v.describe_heading()
+        v.spacer("gap", .Fill, px(6.0))
+        v.text_box("detail", detail, .Fill, px(20.0), v.style(ui.Style { font: sub, color: .Some(ink(DIM)) }))
+        v.spacer("before", .Fill, px(23.0))
+        catalog_pill(mut v, "Sign in", 88.0, .Panel("account"))
+    }
+}
+
+priv fn catalog_pill(mut v: ui.View<Msg>, label: str, w: f32, move msg: Msg) {
+    let style = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(0x383838)), hover_bg: .Some(ink(0x272727)) })
+    v.row(label, ui.Box { w: px(w), h: px(36.0), align: .Center, justify: .Center, style }) { v =>
+        v.text("label", label, v.style(type_of(14.0, MEDIUM, 0xf1f1f1)))
+    }
+    v.on_click(move msg)
+}
+
+fn explore_page(mut v: ui.View<Msg>, s: State, width: f32) {
+    let count = if width >= 720.0 { 4u64 } else { 2u64 }
+    let cols = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..count]
+    let small = width < 380.0
+    let gap = if small { 12.0f32 } else { 24.0 }
+    let pad = if small { 12.0f32 } else { 20.0 }
+    let style = v.style(ui.Style { radius: 16.0, bg: .Some(ink(0x272727)), hover_bg: .Some(ink(0x383838)) })
+    let font = v.style(type_of(if small { 15.0 } else if width < 805.0 { 17.0 } else { 20.0 }, MEDIUM, TEXT))
+    v.spacer("top", .Fill, px(4.0))
+    v.grid("destinations", ui.Box { gap }, cols) { v =>
+        for (name, label, path) in [
+            ("release", "New releases", "new_releases"),
+            ("trend", "Charts", "charts"),
+            ("mood", "Moods and genres", "moods_and_genres"),
+            ("podcasts", "Podcasts", "podcasts")
+        ] {
+            v.col(name, ui.Box { h: px(if small { 108.0 } else { 129.0 }), pad: ui.Insets.all(pad), style }) { v =>
+                v.on_click(.Command("open", "https://music.youtube.com/$path"))
+                v.describe(0, label)
+                icon(mut v, s, name, 26.0, 26.0)
+                v.space()
+                if name == "mood" {
+                    v.text_box("title", "Moods and", .Fill, px(24.0), font)
+                    v.text_box("genres", "genres", .Fill, px(24.0), font)
+                } else {
+                    v.text_box("title", label, .Fill, px(24.0), font)
+                }
+            }
+        }
+    }
+    for i in 0..s.shelves.len() {
+        if !s.connected && i != 2 { continue }
+        let shelf = s.shelves[i]
+        if shelf.cards.is_empty() { continue }
+        v.col_ix(i, ui.Box { gap: 16.0, pad: ui.Insets { top: if small { 48.0 } else { 88.0 } } }) { v =>
+            catalog_shelf(mut v, s, width, i)
+        }
+    }
+    if !s.connected {
+        let labels = ["Chill", "Focus", "Sad", "Arabic", "Classical", "Energy", "Sleep", "Party", "Romance", "Pop", "Happy", "Indie", "Rock", "R&B", "Jazz"]
+        let cards = [Card { name: label.clone(), cover: "" } for label in labels]
+        v.col("genres", ui.Box { gap: 16.0, pad: ui.Insets { top: 112.0 } }) { v =>
+            let (count, _, _) = catalog_dimensions(width)
+            catalog_header(mut v, s, "Moods and genres", width, count, cards.len(), "moods_and_genres")
+            let start = std.num.min(s.offsets.lookup("Moods and genres") ?? 0, cards.len() - 1)
+            genre_grid(mut v, cards, width, start)
+        }
+    }
+}
+
+fn destination_page(mut v: ui.View<Msg>, s: State, width: f32) {
+    let view = if s.panel.is_empty() { s.live.view } else { s.panel }
+    if view == "history" && (!s.connected || s.live.account.trim().is_empty()) {
+        catalog_guest(mut v, s, width, true)
+        return
+    }
+    let heading = if !s.live.heading.is_empty() { s.live.heading } else { match view {
+        "new_releases" => "New releases"
+        "charts" => "Charts"
+        "moods_and_genres" => "Moods and genres"
+        "podcasts" => "Podcasts"
+        _ => "History"
+    } }
+    line(mut v, "heading", heading, .Fill, card_type(heading, 30.0, TITLE, TEXT))
+    v.describe_heading()
+    let (count, gap, size) = catalog_dimensions(width)
+    let cols = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..count]
+    for i in 0..s.shelves.len() {
+        let shelf = s.shelves[i]
+        if shelf.cards.is_empty() { continue }
+        v.col_ix(i, ui.Box { gap: 16.0, pad: ui.Insets { top: 32.0 } }) { v =>
+            if shelf.name != heading && !shelf.name.is_empty() {
+                line(mut v, "label", shelf.name, .Fill, card_type(shelf.name, 24.0, TITLE, TEXT))
+                v.describe_heading()
+            }
+            if view == "moods_and_genres" {
+                genre_grid(mut v, shelf.cards, width, 0)
+            } else {
+                v.grid("cards", ui.Box { gap }, cols) { v =>
+                    for j in 0..shelf.cards.len() { catalog_tile(mut v, s, j, shelf.cards[j], size) }
+                }
+            }
+        }
+    }
+}
+
+priv fn genre_grid(mut v: ui.View<Msg>, cards: Vec<Card>, width: f32, first: u64) {
+    let colors = [0xa4c6ffu32, 0xcdcdcd, 0x8c8c8c, 0xe35000, 0xcacaca, 0xfcc400, 0x626262, 0x8641d9, 0xffeb82, 0x367bfa]
+    let (count, gap, _) = catalog_dimensions(width)
+    let cols = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..count]
+    let style = v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(ink(0x272727)), hover_bg: .Some(ink(0x383838)) })
+    v.grid("genres", ui.Box { gap }, cols) { v =>
+        for i in first..cards.len() {
+            let c = cards[i]
+            v.row_ix(i, ui.Box { h: px(48.0), align: .Center, gap: 12.0, style }) { v =>
+                v.on_click(.Command("mood", c.name.clone()))
+                v.rect("stripe", ui.Box { w: px(6.0), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(colors[i % colors.len()])) }) })
+                line(mut v, "label", c.name, .Fill, card_type(c.name, 14.0, MEDIUM, TEXT))
+            }
+        }
+    }
+}
+
+priv fn catalog_dimensions(width: f32) -> (u64, f32, f32) {
+    let gap: f32 = if width < 520.0 { 16.0 } else { 24.0 }
+    let count = std.num.max(2, ((width + gap) / 165.0).to_u64())
+    (count, gap, (width + gap) / count.to_f32() - gap)
+}
+
+priv fn catalog_header(mut v: ui.View<Msg>, s: State, name: str, width: f32, count: u64, length: u64, path: str) {
+    let last = length - std.num.min(length, count)
+    let first = std.num.min(last, s.offsets.lookup(name) ?? 0)
+    v.row("header", ui.Box { h: px(36.0), align: .Center, gap: 16.0 }) { v =>
+        v.text_box("heading", name, .Fill, px(36.0), v.style(card_type(name, if width < 520.0 { 20.0 } else { 28.0 }, TITLE, TEXT)))
+        v.describe_heading()
+        if !path.is_empty() && width >= 560.0 {
+            catalog_pill(mut v, "More", 64.0, .Command("open", "https://music.youtube.com/$path"))
+            v.spacer("sep", px(0.0), px(1.0))
+        }
+        if last > 0 {
+            shelf_arrow(mut v, s, "left", name, first - std.num.min(first, count), first > 0)
+            shelf_arrow(mut v, s, "right", name, std.num.min(first + count, last), first < last)
+        }
+    }
+}
+
+priv fn catalog_shelf(mut v: ui.View<Msg>, s: State, width: f32, index: u64) {
+    let (count, gap, size) = catalog_dimensions(width)
+    let shelf = s.shelves[index]
+    let name = if !s.connected { "New albums and singles" } else { shelf.name }
+    let last = shelf.cards.len() - std.num.min(shelf.cards.len(), count)
+    let first = std.num.min(last, s.offsets.lookup(name) ?? 0)
+    let genres = name == "Moods and genres"
+    let path = if genres { "moods_and_genres" } else if name == "New albums and singles" { "new_releases" } else { "" }
+    catalog_header(mut v, s, name, width, count, shelf.cards.len(), path)
+    if genres { genre_grid(mut v, shelf.cards, width, first) }
+    else {
+        v.row("cards", ui.Box { gap }) { v =>
+            for i in first..std.num.min(first + count, shelf.cards.len()) {
+                catalog_tile(mut v, s, i, shelf.cards[i], size)
+            }
+        }
+    }
+}
+
+priv fn catalog_tile(mut v: ui.View<Msg>, s: State, i: u64, c: Card, size: f32) {
+    let artist = c.kind == .Artists
+    let align: ui.TextAlign = if artist { .Center } else { .Left }
+    let note = if !c.note.is_empty() { c.note } else { match c.kind {
+        .Albums => if c.ep { "EP" } else { "Album" }
+        .Artists => "Artist"
+        .Playlists => "Playlist"
+        .Podcasts => "Podcast"
+        .Folder => "Folder"
+        .All => "Song"
+    } }
+    v.col_ix(i, ui.Box { w: px(size) }) { v =>
+        v.on_click(.Open(c.clone()))
+        v.describe(if c.playing { ui.SELECTED } else { 0 }, c.name)
+        cover(mut v, s, c.cover, size, if artist { size * 0.5 } else { 6.0 })
+        v.spacer("gap", .Fill, px(14.0))
+        let title = card_type(c.name, 14.0, MEDIUM, TEXT)
+        line(mut v, "name", c.name, .Fill, ui.Style { text_align: .Some(align), ..title })
+        line(mut v, "note", note, .Fill, ui.Style { text_align: .Some(align), ..card_type(note, 14.0, REGULAR, DIM) })
+    }
+}

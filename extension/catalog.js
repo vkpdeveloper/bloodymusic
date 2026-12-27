@@ -25,6 +25,12 @@
     'ytmusic-nav-bar a[href^="/signin"]',
     'ytmusic-nav-bar a[href^="https://accounts.google.com/ServiceLogin" i]',
   ].join(", ");
+  const newPlaylist = [
+    "#new-playlist-button",
+    "#create-playlist-button",
+    ':is(button, [role="button"]):is([aria-label="New playlist" i], [aria-label="Create playlist" i])',
+    ':is(button, [role="button"]):is([title="New playlist" i], [title="Create playlist" i])',
+  ].join(", ");
   const headers = [
     "h1",
     "ytmusic-detail-header-renderer .title",
@@ -81,19 +87,22 @@
     const path = url.pathname;
     if (path === "/watch") return /^[\w-]+$/.test(url.searchParams.get("v") || "") ? url : null;
     if (path === "/playlist") return /^[\w-]+$/.test(url.searchParams.get("list") || "") ? url : null;
-    if (path === "/" || /^\/(?:search|explore|library(?:\/[\w-]+)?|@[\w.-]+)\/?$/.test(path)
+    if (path === "/" || /^\/(?:search|explore|history|podcasts|new_releases|charts|moods_and_genres|library(?:\/[\w-]+)?|@[\w.-]+)\/?$/.test(path)
       || /^\/(?:browse|channel|album|artist|podcast)\/[\w.-]+\/?$/.test(path)) return url;
     return null;
   }
 
   function viewOf(url, subtitle = "") {
     const [, route, id = ""] = url.pathname.split("/");
-    if (!route || id === "FEmusic_home") return "home";
-    if (id.startsWith("FEmusic_library")) return "library";
-    if (id.startsWith("FEmusic_")) return id.slice("FEmusic_".length) || "browse";
+    if (!route) return "home";
+    if (route === "browse" && id.startsWith("FEmusic_")) {
+      if (id.startsWith("FEmusic_library")) return "library";
+      return id.slice("FEmusic_".length) || "browse";
+    }
     if (route === "watch") return "track";
-    if (route === "channel" || route.startsWith("@") || id.startsWith("UC")) return "artist";
+    if (route === "channel" || route.startsWith("@")) return "artist";
     if (route === "browse" || route === "playlist") {
+      if (id.startsWith("UC")) return "artist";
       if (/^MP(RE|AL)/.test(id) || url.searchParams.get("list")?.startsWith("OLAK5uy")) return "album";
       if (/^MP(SP|ED)/.test(id) || /^podcast\b/i.test(subtitle)) return "podcast";
       if (/^(album|single|ep)\b/i.test(subtitle)) return "album";
@@ -150,7 +159,7 @@
     const view = viewOf(url);
     const page = document.querySelector("#page-manager") || document;
     const header = firstVisible(page, headers);
-    const heading = label(header) || url.searchParams.get("q") || view[0].toUpperCase() + view.slice(1);
+    const heading = label(header) || url.searchParams.get("q") || view[0].toUpperCase() + view.slice(1).replaceAll("_", " ");
     const groups = new Map();
     for (const row of page.querySelectorAll(rows)) {
       if (!visible(row) || row.closest(guide + ", ytmusic-player-page, ytmusic-player-queue, ytmusic-player-bar")) continue;
@@ -162,6 +171,19 @@
         groups.set(shelf, { name: label(title) || heading, cards: [] });
       }
       groups.get(shelf).cards.push(card);
+    }
+    if (view === "moods_and_genres" || view === "explore") {
+      for (const node of page.querySelectorAll("ytmusic-navigation-button-renderer button")) {
+        if (!visible(node)) continue;
+        const shelf = node.closest(shelves);
+        if (!shelf) continue;
+        const name = label(shelf.querySelector(shelfHeaders)) || heading;
+        if (view === "explore" && name !== "Moods and genres") continue;
+        if (!groups.has(shelf)) groups.set(shelf, { name, cards: [] });
+        groups.get(shelf).cards.push({
+          title: label(node), kind: "mood", url: origin + "/moods_and_genres",
+        });
+      }
     }
     const library = libraryItems(view === "library" ? groups.values() : []);
     return { account: account(), view, heading, library, shelves: [...groups.values()] };
@@ -183,6 +205,7 @@
   function command(action, value) {
     switch (action) {
       case "home": return navigate(pageUrl("/"));
+      case "explore": return navigate(pageUrl("/explore"));
       case "library": return navigate(pageUrl("/library"));
       case "open": return navigate(pageUrl(value));
       case "search": {
@@ -203,6 +226,32 @@
           if (!input.dispatchEvent(enter) || location.href !== before) return true;
         }
         return navigate(pageUrl("/search?q=" + encodeURIComponent(query)));
+      }
+      case "mood": {
+        const target = Array.from(document.querySelectorAll(
+          "ytmusic-navigation-button-renderer button, ytmusic-chip-cloud-chip-renderer a",
+        )).find(node => visible(node) && label(node) === value);
+        if (!target) return false;
+        target.click();
+        return true;
+      }
+      case "playShelf": {
+        const target = Array.from(document.querySelectorAll(shelves)).find(node =>
+          visible(node) && label(node.querySelector(shelfHeaders)) === value);
+        if (!target) return false;
+        const control = firstVisible(target, 'button[aria-label="Play all" i]');
+        if (!control || control.disabled) return false;
+        control.click();
+        return true;
+      }
+      case "newPlaylist": {
+        const button = firstVisible(document, newPlaylist)
+          || Array.from(document.querySelectorAll(`:is(${guide}) button`))
+            .find(node => visible(node) && /^(new|create) playlist$/i.test(label(node)));
+        const control = button?.querySelector("button") || button;
+        if (!control || control.closest('[disabled], [aria-disabled="true"]')) return false;
+        control.click();
+        return true;
       }
       case "signin": {
         const button = firstVisible(document, signIn);

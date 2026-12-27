@@ -21,6 +21,7 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
         let session = Session {}
         receive_art(mut sh, mut s, mut session, live.artKey, live.artData)
         apply_live(mut s, move live)
+        if s.live.view == "search" { s.query = s.live.heading.clone() }
     }
     if args.len() > 4 {
         match args[4] {
@@ -30,7 +31,7 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
                 s.connecting = true
                 s.code = "8ef211"
             }
-            "account" | "now" | "queue" => s.panel = args[4].clone()
+            "account" | "now" | "queue" | "menu" | "history" | "explore" | "library" | "related" => s.panel = args[4].clone()
             _ => return 1
         }
     }

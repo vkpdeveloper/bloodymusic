@@ -24,12 +24,14 @@ struct State {
     recent: Vec<Card>
     shelves: Vec<Shelf>
     images: Map<str, ui.ImageId> = Map.new()
+    offsets: Map<str, u64> = Map.new()
     filter: Kind = .All
     query: str = ""
     collapsed: bool = false
     alphabetical: bool = false
     panel: str = ""
     error: str = ""
+    bridge: bool = false
     connected: bool = false
     connecting: bool = false
     code: str = ""
@@ -39,10 +41,19 @@ struct State {
 
 enum Msg {
     Home, Search, Query(str), Submit, ToggleLibrary, Filter(Kind), ToggleSort
-    Panel(str), Connect, Disconnect, Command(str, str), Open(Card)
+    ShelfPage(str, u64), Panel(str), Connect, Disconnect, Command(str, str), Open(Card)
 }
 
 fn request(mut s: State, action: str, value: str = "") {
+    if !s.connected && !s.bridge {
+        if s.pending.len() >= 32 { return }
+        match action {
+            "open" | "search" | "show" | "library" | "signin" => s.pending.push(Command { action: action.clone(), value: value.clone() })
+            "mood" | "playShelf" => s.pending.push(Command { action: "search", value: value.clone() })
+            _ => s.panel = "menu"
+        }
+        return
+    }
     if !s.connected && action != "connect" && action != "disconnect" && action != "folder" {
         s.panel = "account"
         return
@@ -55,17 +66,19 @@ fn request(mut s: State, action: str, value: str = "") {
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .Home => {
-            if s.connected && s.panel.is_empty() { request(mut s, "home") }
+            if s.connected { request(mut s, "home") }
+            s.filter = .All
             s.panel = ""
             s.query = ""
             cmds.focus(ui.Id.none())
         }
         .Search => {
             s.panel = ""
-            cmds.focus(ui.key("window").child("up").child("main").child("top").child("ask").child("q"))
+            cmds.focus(ui.key("window").child("top").child("ask").child("q"))
         }
         .Query(q) => {
             s.panel = ""
+            s.filter = .All
             s.query = move q
         }
         .Submit => {
@@ -85,14 +98,30 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.alphabetical = !s.alphabetical
             sort_library(mut s)
         }
+        .ShelfPage(name, offset) => { let _ = s.offsets.insert(move name, offset) }
         .Panel(p) => {
-            s.panel = if s.panel == p { "" } else { move p }
+            if p == "account" && !s.connected && !s.bridge {
+                request(mut s, "signin")
+            } else if p == "library" && !s.connected && !s.bridge {
+                request(mut s, "library")
+            } else if p == "explore" || p == "library" {
+                s.query = ""
+                s.filter = .All
+                if s.connected {
+                    s.panel = ""
+                    request(mut s, p)
+                } else {
+                    s.panel = move p
+                }
+            } else {
+                s.panel = if s.panel == p { "" } else { move p }
+            }
             cmds.focus(ui.Id.none())
         }
         .Connect => request(mut s, "connect")
         .Disconnect => request(mut s, "disconnect")
         .Command(action, value) => {
-            if action == "library" || action == "open" || action == "back" || action == "forward" {
+            if action == "library" || action == "search" || action == "open" || action == "back" || action == "forward" {
                 s.panel = ""
                 s.query = ""
             }
