@@ -4,3 +4,10 @@ by Awesamarth. See licenses/Home-MIT.txt for the copyright and MIT license.
 The bundled versions of Geist and Instrument Serif use custom spacing
 and Bloody Music family names. Both are distributed under the SIL Open
 Font License 1.1. See app/bloodymusic/fonts/ for the licenses.
+
+The desktop app uses Blood 0.0.25. See licenses/Blood-MIT.txt,
+licenses/Blood-THIRD-PARTY-NOTICES.md and licenses/Blood-UNICODE-LICENSE.txt.
+The Linux package includes wgpu-native v29.0.1.1 under the MIT license.
+See licenses/wgpu-native-MIT.txt.
+
+Bloody Music is an independent client and is not affiliated with Google or YouTube.
