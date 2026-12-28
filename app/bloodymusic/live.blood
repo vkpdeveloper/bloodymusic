@@ -210,13 +210,34 @@ priv fn using_history(s: State) -> bool {
 }
 
 fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
-    if data.session == "expired" || (!s.live.account.is_empty() && data.account.trim().is_empty()) {
+    if s.gate is .Choose { return }
+    match data.session {
+        "login" => {
+            s.browser = match data.browser { "Chrome" | "Chromium" | "Brave" | "Edge" => data.browser.clone(), _ => "" }
+            s.error = ""
+            if !(s.gate is .Waiting) { enter(mut s, .Waiting) }
+            return
+        }
+        "signing" | "checking" => {
+            if s.gate is .Waiting {
+                enter(mut s, .Signing)
+                if !s.calm && data.session == "signing" {
+                    s.arrival = Arrival { active: true, way: choose_way(seed) }
+                }
+            }
+            s.error = ""
+            return
+        }
+        "waiting" => { s.error = data.error.clone() ; return }
+        _ => ()
+    }
+    if data.session == "closed" || data.session == "expired" || (!s.live.account.is_empty() && data.account.trim().is_empty()) {
         clear_personal(mut s)
         enter(mut s, .Choose)
         s.error = data.error.clone()
         return
     }
-    if data.account.trim().is_empty() || s.gate is .Choose { return }
+    if data.account.trim().is_empty() { return }
     if account_changed(s.live, data) && !s.live.account.is_empty() {
         clear_personal(mut s)
         enter(mut s, .In)
@@ -226,8 +247,8 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
         enter(mut s, .In)
         if fly {
             s.arrival = Arrival { active: true, way: choose_way(seed) }
-            s.opened = Cue {}
         }
+        if s.arrival.active { s.opened = Cue {} }
     }
     // A page the listener has already left, sent before the helper saw the last press.
     let stale = data.page < s.page_target || (data.offset > 0 && data.historyId != s.live.historyId)

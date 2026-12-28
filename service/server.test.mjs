@@ -3,6 +3,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { desktop, encode, run } from "./server.mjs";
 import { CONNECTION } from "./stream.mjs";
+import { Offline } from "./session.mjs";
 
 const cookie = name => ({ name, value: "synthetic", domain: ".youtube.com", path: "/", expires: -1 });
 const login = [cookie("SAPISID"), cookie("LOGIN_INFO")];
@@ -43,7 +44,10 @@ function fixture({ mode = "resume", remembered = false, session, cookies = login
     const signedIn = f.site === "in";
     return new Response(`ytcfg.set(${JSON.stringify({ LOGGED_IN: signedIn, SESSION_INDEX: "0", DATASYNC_ID: "user||" })});`);
   }
-  f.browser = async () => "";
+  f.browser = async ({ onLogin }) => {
+    if (f.cookies.some(c => c.name === "LOGIN_INFO")) onLogin?.();
+    return "";
+  };
   f.send = (action, value = "", row = 0) => { f.commands.push({ action, value, row }); nudge(); };
   f.quit = () => { quit = true; nudge(); };
   f.until = async check => {
@@ -54,7 +58,7 @@ function fixture({ mode = "resume", remembered = false, session, cookies = login
     }
   };
   f.start = () => run({ mode, sync }, {
-    profile: () => user,
+    profile: () => user, hasLogin: () => !!f.existing,
     vault: () => ({
       load: async () => session,
       save: async value => { assert.ok(value.cookies.length); f.events.push("save"); },
@@ -68,6 +72,7 @@ function fixture({ mode = "resume", remembered = false, session, cookies = login
     },
     cookies: async (_, directory, options) => {
       f.events.push("read");
+      f.renew = options.renew;
       return f.read ? f.read(options) : f.cookies;
     },
     audio: async () => ({ base: "http://127.0.0.1:9/key/", play: id => f.events.push("play " + id), want: songs => f.wanted.push(songs.map(({ id, audio }) => id + (audio ? "+" : ""))), info: () => f.info, close: () => f.events.push("audio closed") }),
@@ -108,13 +113,13 @@ test("a new user stays idle, and sign-in needs no extra step", async () => {
   assert.deepEqual(idle.events, ["audio closed"]);
 
   const f = fixture({ mode: "signin" });
-  f.browser = () => delay(20, "");
+  f.browser = async ({ onLogin }) => { await delay(20); onLogin?.(); return ""; };
   const running = f.start();
   await f.until(loaded);
   f.quit();
   await running;
   assert.equal(f.updates[0].browser, "Edge");
-  assert.deepEqual([...new Set(f.updates.map(({ session }) => session))], ["login", "waiting", undefined]);
+  assert.deepEqual([...new Set(f.updates.map(({ session }) => session))], ["login", "signing", undefined]);
   assert.deepEqual(f.events.slice(0, 4), ["login", "read", "remember", "save"]);
 });
 
@@ -131,7 +136,7 @@ test("the sign-in button gets the browser name without its path", async () => {
 
 test("a window closed without a login, a refused login and a missing browser are explained", async () => {
   for (const [change, message] of [
-    [{ cookies: [cookie("YSC")] }, /closed before you signed in/], [{ site: "out" }, /closed before you signed in/],
+    [{ cookies: [cookie("YSC")] }, /closed before you signed in/], [{ site: "out" }, /Could not sign in/],
     [{ missing: true }, /Install Chrome/], [{ cookies: [], browser: async () => "Could not start" }, /Could not start/],
     [{ read: async () => { throw new Error("no answer"); } }, /Could not read your login/],
   ]) {
@@ -404,4 +409,104 @@ test("the menu sends its own reply over the existing connection and quits with t
   f.quit();
   await running;
   assert.equal(f.events.filter(event => event === "audio closed").length, 1);
+});
+
+test("a refused saved login renews quietly before Home, once across concurrent requests", async () => {
+  const f = fixture({ session: saved, remembered: true });
+  f.api = () => f.renew ? { contents: [song] } : loggedOut;
+  const running = f.start();
+  await f.until(loaded);
+  f.quit();
+  await running;
+  assert.equal(f.renew, true);
+  assert.deepEqual(f.events.filter(event => /read|clear|login/.test(event)), ["read"]);
+  assert.ok(!f.updates.some(data => data.view && data.loading && !data.settled));
+});
+
+test("Sign in tries an existing profile before showing a window, unless offline", async () => {
+  for (const site of ["in", "out", "offline"]) {
+    const f = Object.assign(fixture({ mode: "signin", remembered: true }), { existing: true, site });
+    f.browser = async ({ onLogin }) => { f.site = "in"; onLogin?.(); return ""; };
+    const running = f.start();
+    if (site === "offline") {
+      await f.until(data => /Trying again/.test(data.error));
+      f.site = "in";
+    }
+    await f.until(loaded);
+    f.quit();
+    await running;
+    assert.deepEqual(f.events.filter(event => /read|clear|login/.test(event)),
+      site === "out" ? ["read", "login", "read"] : ["read"]);
+    assert.equal(f.renew, site !== "out");
+    assert.ok(f.user.remembered);
+  }
+});
+
+test("a login starts the flight during shutdown, a close without one skips both flight and read", async () => {
+  const f = fixture({ mode: "signin" });
+  const release = Promise.withResolvers();
+  f.browser = async ({ onLogin }) => { await delay(10); onLogin?.(); await release.promise; return ""; };
+  const running = f.start();
+  await f.until(data => data.session === "signing");
+  assert.ok(!f.events.includes("read"));
+  f.site = "out";
+  release.resolve();
+  await running;
+  assert.equal(f.updates.at(-1).session, "closed");
+  assert.ok(!f.events.includes("save"));
+
+  const empty = fixture({ mode: "signin", cookies: [] });
+  await empty.start();
+  assert.ok(!empty.updates.some(data => data.session === "signing"));
+  assert.ok(!empty.events.includes("read"));
+});
+
+test("closing during quiet renewal waits for the browser without opening another one", async () => {
+  const f = Object.assign(fixture({ mode: "signin", remembered: true }), { existing: true });
+  let closed = false;
+  f.read = async ({ signal }) => {
+    await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    await delay(10);
+    closed = true;
+    throw signal.reason;
+  };
+  const running = f.start();
+  await f.until(data => data.session === "checking");
+  f.quit();
+  await running;
+  assert.ok(closed && f.user.remembered);
+  assert.deepEqual(f.events, ["read", "audio closed"]);
+});
+
+test("the saved settings page can also refuse a login before the API does", async () => {
+  const f = Object.assign(fixture({ session: saved, remembered: true }), { site: "out" });
+  f.read = async () => { f.site = "in"; return login; };
+  const running = f.start();
+  await f.until(loaded);
+  await delay(20);
+  f.quit();
+  await running;
+  assert.equal(f.renew, true);
+  assert.equal(f.events.filter(event => event === "read").length, 1);
+  assert.ok(f.user.remembered);
+});
+
+test("an offline browser visit waits for connectivity without repeatedly starting Chrome", async () => {
+  for (const mode of ["resume", "signin"]) {
+    const f = Object.assign(fixture({ mode, remembered: true }), { existing: true, site: "offline" });
+    f.read = async () => {
+      if (f.site === "offline") throw new Offline();
+      return login;
+    };
+    const running = f.start();
+    await f.until(data => /Trying again/.test(data.error));
+    await delay(35);
+    assert.deepEqual(f.events, ["read"]);
+    f.site = "in";
+    await f.until(loaded);
+    f.quit();
+    await running;
+    assert.ok(f.user.remembered);
+    assert.deepEqual(f.events.filter(event => /read|clear|login/.test(event)), ["read", "read"]);
+  }
 });

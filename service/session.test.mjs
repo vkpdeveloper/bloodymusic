@@ -249,3 +249,16 @@ test("play reports use the signed player, a fresh playback ID and only YouTube's
   assert.equal(plays.size, 2);
   assert.equal(session.expired, false);
 });
+
+test("an unchanged credential with a later expiry is saved too", () => {
+  const original = musicCookies([cookie("SAPISID", "same", { expires: Date.now() / 1000 + 60 })]);
+  const updated = mergeCookies(original, ["SAPISID=same; Max-Age=7200; path=/; domain=.youtube.com"]);
+  assert.ok(updated[0].expires > original[0].expires + 3600);
+});
+
+test("an incomplete settings page during recovery is not a sign-out", async () => {
+  const { session, counts } = fixture([answer(loggedOut)], { site: [answer(html({}))] });
+  await assert.rejects(session.request("/guide"));
+  assert.equal(counts.expired, 0);
+  assert.ok(!session.expired);
+});

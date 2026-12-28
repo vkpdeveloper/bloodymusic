@@ -2,7 +2,7 @@
 
 A native YouTube Music desktop client built with [Blood](https://blood-lang.org/) for Windows, Linux and macOS on Apple silicon and Intel.
 
-Sign in with Google once in your browser. After that, your library, Home feed, search and playlists load in the app and music plays inside it. The browser closes and stays closed.
+Sign in with Google once in your browser. After that, your library, Home feed, search and playlists load in the app and music plays inside it. The browser only opens a window when you need to sign in.
 
 ## Get the app
 
@@ -18,8 +18,8 @@ These are development builds. The Mac app uses an ad hoc signature and is not no
 
 You need Google Chrome, Microsoft Edge, Brave or Chromium for this step.
 
-1. Choose **Sign in** in Bloody Music. A browser window opens with its own profile, separate from the one you normally use.
-2. Sign in to YouTube Music with your Google account. The window closes by itself and your music appears in the app.
+1. Choose **Sign in** in Bloody Music. The app checks its own browser profile, separate from the one you normally use.
+2. If a window opens, sign in to YouTube Music with your Google account. Close that window if it stays open after you sign in.
 
 Your login is saved on this device, so the next launch goes straight to your music. If Google ends the session, the app asks you to sign in again. Your picture at the bottom right opens your profile, where **Sign out** deletes the saved login and the browser profile from this device. Press the picture again to see your history as a wall of covers, or choose a day to follow its songs along the red line (Right, then Enter from a song).
 
@@ -35,7 +35,7 @@ Press `?` for every key. The theme follows your system until you choose one on y
 
 ### How it works
 
-Google sign-in happens in an ordinary browser window that nothing controls. When it closes, the app opens that profile once more without a window, reads its YouTube cookies and closes it. It never sees your password. The cookies are saved in your user data folder. On macOS they are encrypted with a key in your Keychain. On Windows and Linux they are a plain file in your user account, so treat that account as you would a signed-in browser.
+Google sign-in happens in an ordinary browser window that nothing controls. When it closes, the app opens that profile once more without a window, reads its YouTube cookies and closes it. If YouTube refuses a saved login, the app visits YouTube Music once in that profile without a window to renew it. It never sees your password. The cookies are saved in your user data folder. On macOS they are encrypted with a key in your Keychain. On Windows and Linux they are a plain file in your user account, so treat that account as you would a signed-in browser.
 
 A small Node.js helper runs next to the app. It asks YouTube Music for your pages with the same web endpoints that music.youtube.com uses, and keeps recent pages in memory. The app and the helper talk only on this device, with a new random key for each launch.
 

@@ -32,8 +32,8 @@ const stays = "setInterval(() => {}, 1000)";
 function saveLogin(profile, names, when = Date.now() + 1000, host = ".youtube.com") {
   fs.mkdirSync(join(profile, "Default"), { recursive: true });
   const database = new DatabaseSync(join(profile, "Default", "Cookies"));
-  database.exec("CREATE TABLE IF NOT EXISTS cookies (host_key TEXT, name TEXT, encrypted_value BLOB, last_update_utc INTEGER)");
-  const insert = database.prepare("INSERT INTO cookies VALUES (?, ?, x'00', ?)");
+  database.exec("CREATE TABLE IF NOT EXISTS cookies (host_key TEXT, name TEXT, encrypted_value BLOB, last_update_utc INTEGER, expires_utc INTEGER DEFAULT 0)");
+  const insert = database.prepare("INSERT INTO cookies VALUES (?, ?, x'00', ?, 0)");
   for (const name of names) insert.run(host, name, (BigInt(when) + 11644473600000n) * 1000n);
   database.close();
 }
@@ -128,4 +128,94 @@ test("a browser that never answers, exits early or is cancelled is not left runn
   const cancelled = browser(stays);
   await assert.rejects(readCookies(program, folder(t), { launch: cancelled.launch, signal: AbortSignal.timeout(100) }));
   assert.equal(cancelled.running(), false);
+});
+
+test("a login that was read is kept when the browser will not quit", async t => {
+  const stuck = browser(`
+    process.on("SIGINT", () => {});
+    const { createReadStream, createWriteStream } = require("node:fs");
+    const output = createWriteStream(null, { fd: 4 });
+    createReadStream(null, { fd: 3 }).on("data", () => output.write(JSON.stringify({ id: 5, result: { cookies: [{ name: "SAPISID", domain: ".youtube.com" }] } }) + "\\0"));
+    ${stays}`);
+  const cookies = await readCookies(program, folder(t), { launch: stuck.launch });
+  assert.equal(cookies.length, 1);
+  assert.equal(stuck.running(), false);
+});
+
+test("a fresh session rotation closes an already signed-in window before the browser stops", async t => {
+  const profile = folder(t);
+  saveLogin(profile, ["SAPISID", "LOGIN_INFO"], Date.now() - 60000);
+  const window = browser(stays);
+  let noticed = false;
+  let counts = 0;
+  await signIn(program, profile, {
+    launch: window.launch, interval: 10, signal: AbortSignal.timeout(600),
+    windows: async () => {
+      if (++counts === 1) saveLogin(profile, ["__Secure-1PSIDTS", "SIDCC"]);
+      return 1;
+    },
+    onLogin() { noticed = window.running(); },
+  });
+  assert.ok(noticed);
+  assert.equal(window.running(), false);
+});
+
+test("signed-out leftovers, expired credentials and unrelated rotations cannot close a window", t => {
+  const since = Date.now();
+  for (const names of [["LOGIN_INFO"], ["SAPISID"], ["LOGIN_INFO", "SAPISID"]]) {
+    const profile = folder(t);
+    saveLogin(profile, names, since - 60000);
+    saveLogin(profile, ["SIDCC", "YSC"]);
+    assert.equal(signedInSince(profile, since), false);
+    saveLogin(profile, ["__Secure-3PSIDTS"]);
+    assert.equal(signedInSince(profile, since), names.length === 2);
+    const db = new DatabaseSync(join(profile, "Default", "Cookies"));
+    db.exec("UPDATE cookies SET expires_utc = 1 WHERE name = 'LOGIN_INFO'");
+    db.close();
+    assert.equal(signedInSince(profile, 0), false);
+  }
+});
+
+test("renewal visits Music and waits for its document before reading the profile", async t => {
+  const hidden = browser(String.raw`
+    const { createReadStream, writeSync } = require("node:fs");
+    const send = data => writeSync(4, JSON.stringify(data) + "\0");
+    let visited = false;
+    createReadStream(null, { fd: 3 }).on("data", data => {
+      for (const text of data.toString().split("\0").filter(Boolean)) {
+        const { id, method, params, sessionId } = JSON.parse(text);
+        if (method === "Browser.close") process.exit();
+        if (method === "Page.navigate") {
+          if (params.url !== "https://music.youtube.com/" || sessionId !== "page") process.exit(1);
+          send({ id, result: { loaderId: "music" } });
+          setTimeout(() => {
+            visited = true;
+            send({ sessionId, method: "Page.domContentEventFired" });
+          }, 30);
+        } else if (method === "Storage.getCookies") {
+          send({ id, result: { cookies: visited ? [{ domain: ".youtube.com" }] : [] } });
+        } else send({ id, result: { targetId: "tab", sessionId: "page" } });
+      }
+    });`);
+  const result = await readCookies(program, folder(t), { launch: hidden.launch, renew: true, timeout: 2000 });
+  assert.equal(result.length, 1);
+  assert.equal(hidden.running(), false);
+});
+
+test("a login flushed only on Quit is noticed before reopening the profile", async t => {
+  const profile = folder(t);
+  const window = browser(stays);
+  let noticed = 0;
+  const counts = [1, 0, 0];
+  await signIn(program, profile, {
+    launch(...args) {
+      const child = window.launch(...args);
+      child.on("exit", () => saveLogin(profile, ["LOGIN_INFO", "SAPISID"]));
+      return child;
+    },
+    windows: async () => counts.shift(), interval: 10,
+    onLogin() { noticed++; },
+  });
+  assert.equal(noticed, 1);
+  assert.equal(window.running(), false);
 });

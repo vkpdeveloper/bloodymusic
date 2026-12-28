@@ -6,6 +6,7 @@ namespace bloodymusic
 /// starting with the current one, and `bench.90` measures 90 frames without screenshots.
 /// Use `scripts` before a flight for a multilingual library, `anonymous` to omit the photo,
 /// and `sheets` to give each play its own texture slot, even when artwork repeats.
+/// Add `.pending` to wait for confirmation, then use `profile` or `refused`.
 /// Add `.late` to a flight to start with only a name, then use `profile` to supply the rest.
 /// `move.X.Y click.X.Y right.X.Y down.X.Y drag.X.Y up.X.Y wheel.X.Y.DY`, `size.W.H`, `moment.MS` (from takeoff), `at.SECONDS`, `wait.MS`.
 fn snapshot(jobs: std.sync.Channel<Decode>, results: std.sync.Channel<Decoded>) -> u8 needs { Desktop, ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
@@ -95,15 +96,18 @@ fn snapshot(jobs: std.sync.Channel<Decode>, results: std.sync.Channel<Decoded>) 
             "anonymous" => anonymous = true
             "sheets" => sheets = true
             "scripts" => scripts = true
-            "signedout" => { clear_personal(mut s) ; s.live = Live {} ; enter(mut s, .Choose) }
+            "signedout" => { s.error = "" ; clear_personal(mut s) ; s.live = Live {} ; enter(mut s, .Choose) }
             "expired" => apply_live(mut s, Live { session: "expired" })
-            "waiting" => { s.browser = "Chrome" ; s.live = Live {} ; enter(mut s, .Waiting) }
+            "waiting" => { s.browser = if parts.len() > 1 { parts[1].clone() } else { "Chrome" } ; s.live = Live {} ; enter(mut s, .Waiting) }
+            "refused" => apply_live(mut s, Live { session: "closed", error: "Could not sign in." })
             "loading" => { s.live = Live {} ; s.turn.play() ; enter(mut s, .Loading) }
             "bungee" | "trampoline" | "slide" | "flip" => {
                 clear_personal(mut s)
                 enter(mut s, .Waiting)
                 s.browser = "Chrome"
-                if parts.len() > 1 && parts[1] == "late" {
+                if parts.len() > 1 && parts[1] == "pending" {
+                    apply_live(mut s, Live { session: "signing" })
+                } else if parts.len() > 1 && parts[1] == "late" {
                     apply_live(mut s, Live { account: "Asha Rao" })
                 } else { fake_profile(mut s, scripts) }
                 s.arrival.way = match parts[0] { "bungee" => .Bungee, "trampoline" => .Trampoline, "slide" => .Slide, _ => .Flip }

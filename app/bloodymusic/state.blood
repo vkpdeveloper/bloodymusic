@@ -37,7 +37,7 @@ enum Tab { Lyrics, Next }
 
 /// How far the listener is with signing in. Only `In` shows music.
 @derive(Copy, Eq)
-enum Gate { Loading, Choose, Waiting, In }
+enum Gate { Loading, Choose, Waiting, Signing, In }
 
 @derive(Copy, Eq)
 enum Theme { System, Dark, Light }
@@ -273,9 +273,15 @@ priv fn reset_scroll(mut s: State) {
 
 fn enter(mut s: State, gate: Gate) {
     if gate is .Waiting || s.gate is .Waiting && gate is .Choose { s.button.play() }
-    if gate is .Choose { s.browser = "" }
+    // Keep the same flight through confirmation or play it back from its current pose.
+    if s.gate is .Signing && s.arrival.active && gate is .Choose {
+        s.arrival.back = s.arrival.t
+        s.arrival.active = s.arrival.back > 0.0 && !s.calm
+    } else if !(s.gate is .Signing && gate is .In) {
+        s.arrival = Arrival {}
+    }
+    if gate is .Choose && !s.arrival.active { s.browser = "" }
     s.pressing = false
-    s.arrival = Arrival {}
     s.gate = gate
     s.place = .Home
     s.open = false
@@ -676,7 +682,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(s.gate is .In) {
         match msg {
             .SignIn => sign_in(mut s)
-            .Key(key, mods) => if !mods.cmd && !mods.shift && !mods.ctrl && !mods.opt && (key is .Enter | .Space || key is .Escape && s.gate is .Waiting) { sign_in(mut s) }
+            .Key(key, mods) => if !mods.cmd && !mods.shift && !mods.ctrl && !mods.opt && (key is .Enter | .Space || key is .Escape && s.gate is .Waiting | .Signing) { sign_in(mut s) }
             _ => ()
         }
         return move cmds

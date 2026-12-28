@@ -68,9 +68,9 @@ test "a slow picture gets a deadline, music never waits for playlists, and resiz
     apply_live(mut s, Live { account: "Ada", avatar: "https://pretend.example/missing" })
     assert !read_face(mut s) && first_letter(s.live.account) == "A"
     advance_flight(mut s.arrival, f, false, false, 2, 1_000_000_000)
-    assert s.arrival.start == 0
+    assert s.arrival.start == 1_000_000_000
     advance_flight(mut s.arrival, f, false, false, 2, 1_360_000_000)
-    assert s.arrival.start == 1_360_000_000
+    assert s.arrival.t > 0.35
     advance_flight(mut s.arrival, f, false, true, 2, 1_700_000_000)
     assert in_air(s) && s.arrival.t > 0.33
     let scene = opened(mut s, f.w, f.h)
@@ -109,4 +109,68 @@ test "reduced motion goes straight home and an ordinary flight stops asking for 
         feed(mut scene, mut s, .Tick { now_ns: 15_000_000_000 })
         assert !s.moving.get()
     }
+}
+
+test "the first login signal starts the flight and Home takes over without restarting it" {
+    let s = State { gate: .Waiting, browser: "Chrome" }
+    apply_live(mut s, Live { session: "signing" })
+    assert in_air(s) && !(s.gate is .In) && s.names.is_empty()
+    let f = frame_of(1200.0, 760.0, false)
+    advance_flight(mut s.arrival, f, false, false, 0, 1_000_000_000)
+    assert s.arrival.start == 1_000_000_000
+    advance_flight(mut s.arrival, f, false, false, 0, 6_000_000_000)
+    assert in_air(s) && s.arrival.t > 0.2
+    apply_live(mut s, Live { account: "Ada" })
+    assert s.gate is .In && s.arrival.start == 1_000_000_000
+    advance_flight(mut s.arrival, f, false, true, 2, 6_016_000_000)
+    assert in_air(s)
+    advance_flight(mut s.arrival, f, false, true, 2, 10_000_000_000)
+    assert !s.arrival.active && !s.names.is_empty()
+}
+
+test "a refused login plays back to the button and ignores stale answers" {
+    let s = State { gate: .Waiting, browser: "Chrome" }
+    apply_live(mut s, Live { session: "signing" })
+    let f = frame_of(390.0, 780.0, false)
+    advance_flight(mut s.arrival, f, false, false, 0, 1_000_000_000)
+    advance_flight(mut s.arrival, f, false, false, 0, 1_400_000_000)
+    let t = s.arrival.t
+    apply_live(mut s, Live { session: "closed", error: "Could not sign in." })
+    assert in_air(s) && s.arrival.t == t
+    sign_in(mut s)
+    apply_live(mut s, Live { account: "Late" })
+    assert s.pending.is_empty() && s.live.account.is_empty()
+    advance_flight(mut s.arrival, f, false, false, 0, 1_500_000_000)
+    assert s.arrival.t < t && s.arrival.t > 0.0
+    for i in 1u64..16 { advance_flight(mut s.arrival, f, false, false, 0, 1_500_000_000 + i * 40_000_000) }
+    assert !s.arrival.active && s.gate is .Choose && s.error == "Could not sign in."
+}
+
+test "Escape cancels a pending login, even without motion, while an empty close never flies" {
+    for calm in [true, false] {
+        let s = State { gate: .Waiting, calm }
+        apply_live(mut s, Live { session: "signing" })
+        assert s.gate is .Signing && s.arrival.active != calm && s.names.is_empty()
+        let scene = opened(mut s, 390.0, 780.0)
+        defer scene.close()
+        scene.input_with(mut s, .Key { key: .Escape }, draw, on)
+        assert s.pending.len() == 1 && s.pending[0].action == "cancel"
+        apply_live(mut s, Live { session: "closed" })
+        assert s.gate is .Choose && !s.arrival.active
+        sign_in(mut s)
+        apply_live(mut s, Live { session: "closed", error: "The window closed before you signed in." })
+        assert s.gate is .Choose && !s.arrival.active
+    }
+}
+
+test "a long pause stops requesting frames until an answer arrives" {
+    let s = State { gate: .Waiting }
+    apply_live(mut s, Live { session: "signing" })
+    let f = frame_of(390.0, 780.0, false)
+    let scene = opened(mut s, f.w, f.h)
+    defer scene.close()
+    for i in 1u64..4 { advance_flight(mut s.arrival, f, false, false, 0, i * 1_000_000_000) }
+    s.moving.set(false)
+    feed(mut scene, mut s, .Tick { now_ns: 10_000_000_000 })
+    assert in_air(s) && s.arrival.hint == 1.0 && !s.moving.get()
 }

@@ -7,7 +7,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack(ROOT, ui.Box { h: .Fill }) { v =>
         let p = inks(v.spring("light", if is_light(s) { 1.0 } else { 0.0 }, SOFT))
         v.rect("back", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.back) }) })
-        if !(s.gate is .In) {
+        if !(s.gate is .In) && !s.arrival.active {
             door(mut v, s, f, p)
             return
         }

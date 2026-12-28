@@ -1,11 +1,11 @@
-// The browser runs for two things only: the sign-in window, and a moment without a window to
-// read the cookies that window left behind. Every function here ends with the browser closed.
+// Sign-in uses an ordinary browser window. Only the windowless browser that reads
+// or renews the profile gets a private pipe. Both exit before the next launch.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
-import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { Offline } from "./session.mjs";
 
 const music = "https://music.youtube.com/";
 // With a locked Linux keyring, a browser without a window waits forever for someone to unlock it.
@@ -39,8 +39,11 @@ async function stop({ child, exited }, isRunning, wait = 5000) {
   if (process.platform === "win32") execFile("taskkill", ["/PID", String(child.pid)], () => {});
   else child.kill("SIGINT");
   await Promise.race([exited, delay(wait, undefined, { ref: false })]);
-  if (isRunning()) child.kill("SIGKILL");
-  await exited;
+  if (isRunning()) {
+    child.kill("SIGKILL");
+    await exited;
+    throw new Error("The browser did not finish saving the login");
+  }
 }
 
 // A browser that is still closing would take over a new launch on the same profile.
@@ -53,6 +56,7 @@ async function profileFree(directory, signal) {
     }
     await delay(100);
   }
+  if (!signal?.aborted) throw new Error("The browser profile is still in use");
 }
 
 // Chrome keeps running without windows on a Mac. Counting windows needs no permission there.
@@ -66,27 +70,28 @@ export function countWindows(pid) {
   });
 }
 
-/** Whether a login newer than `since` (ms) is in the profile. Reads cookie names, never values. */
-export function signedInSince(directory, since) {
+// Only names and times leave SQLite. A locked database gets another chance on the next
+// poll and after Quit, when Chromium has flushed the last transaction.
+export function signedInSince(directory, since = 0) {
   const source = ["Default/Network/Cookies", "Default/Cookies"].map(path => join(directory, path)).find(path => fs.existsSync(path));
   if (!source) return false;
-  // The browser owns the database, so only open a private copy.
-  const copy = fs.mkdtempSync(join(tmpdir(), "bloodymusic-"));
   let database;
   try {
-    for (const suffix of ["", "-journal", "-wal"]) {
-      if (fs.existsSync(source + suffix)) fs.copyFileSync(source + suffix, join(copy, "Cookies" + suffix));
-    }
-    database = new DatabaseSync(join(copy, "Cookies"));
+    database = new DatabaseSync(source, { readOnly: true });
     // Chrome counts microseconds from 1601.
-    const names = database.prepare("SELECT name FROM cookies WHERE host_key = '.youtube.com' AND last_update_utc > ?")
-      .all((BigInt(Math.floor(since)) + 11644473600000n) * 1000n).map(row => row.name);
-    return names.includes("LOGIN_INFO") && (names.includes("SAPISID") || names.includes("__Secure-3PAPISID"));
+    const micros = ms => (BigInt(Math.floor(ms)) + 11644473600000n) * 1000n;
+    const rows = database.prepare(`SELECT name, last_update_utc > ? AS fresh FROM cookies
+      WHERE host_key = '.youtube.com' AND (expires_utc = 0 OR expires_utc > ?)`).all(micros(since), micros(Date.now()));
+    const has = name => rows.some(row => row.name === name);
+    if (!has("LOGIN_INFO") || !(has("SAPISID") || has("__Secure-3PAPISID"))) return false;
+    // Returning listeners keep LOGIN_INFO. A new session timestamp, unlike SIDCC or
+    // visitor cookies alone, is also evidence of a visit with that account.
+    return !since || rows.some(({ name, fresh }) => fresh &&
+      ["LOGIN_INFO", "__Secure-1PSIDTS", "__Secure-3PSIDTS", "__Secure-1PSIDRTS", "__Secure-3PSIDRTS"].includes(name));
   } catch {
-    return false; // Locked, or copied in the middle of a write. The next look finds it.
+    return false;
   } finally {
     database?.close();
-    fs.rmSync(copy, { recursive: true, force: true });
   }
 }
 
@@ -95,7 +100,7 @@ export function signedInSince(directory, since) {
  * is ever attached to it. Resolves with a problem to show, or "", once the browser has closed.
  */
 export async function signIn(executable, directory, {
-  signal, launch = spawn, windows = process.platform === "darwin" ? countWindows : undefined, interval = 500,
+  signal, launch = spawn, windows = process.platform === "darwin" ? countWindows : undefined, interval = 180, onLogin = () => {},
 } = {}) {
   await profileFree(directory, signal);
   if (signal?.aborted) return "";
@@ -105,15 +110,25 @@ export async function signIn(executable, directory, {
   const aborted = new Promise(resolve => signal?.addEventListener("abort", resolve, { once: true }));
   let opened = false;
   let missing = 0;
+  let noticed = false;
   try {
     while (isRunning() && !signal?.aborted) {
-      await Promise.race([browser.exited, aborted, delay(interval, undefined, { ref: false })]);
-      if (!isRunning() || signal?.aborted || signedInSince(directory, since)) break;
-      const count = await windows?.(browser.child.pid);
+      await Promise.race([browser.exited, aborted, delay(missing ? Math.min(50, interval) : interval, undefined, { ref: false })]);
+      if (!isRunning() || signal?.aborted) break;
+      if (signedInSince(directory, since)) {
+        noticed = true;
+        break;
+      }
+      if (!windows) continue;
+      const count = await Promise.race([windows(browser.child.pid), browser.exited, aborted]);
       if (count) {
         opened = true;
         missing = 0;
       } else if (opened && count === 0 && ++missing === 2) break;
+    }
+    if (!signal?.aborted && !browser.failure && (noticed || signedInSince(directory))) {
+      noticed = true;
+      onLogin();
     }
   } finally {
     if (isRunning()) {
@@ -121,11 +136,12 @@ export async function signIn(executable, directory, {
       browser.failure = "";
     }
   }
+  if (!noticed && !signal?.aborted && !browser.failure && signedInSince(directory)) onLogin();
   return browser.failure;
 }
 
 /** Reads the profile's YouTube cookies through a private pipe, without opening a window. */
-export async function readCookies(executable, directory, { signal, launch = spawn, timeout = 20000 } = {}) {
+export async function readCookies(executable, directory, { signal, launch = spawn, timeout = 20000, renew = false } = {}) {
   await profileFree(directory, signal);
   signal?.throwIfAborted();
   const browser = start(launch, executable, directory, ["--headless=new", "--remote-debugging-pipe", "about:blank"],
@@ -136,28 +152,50 @@ export async function readCookies(executable, directory, { signal, launch = spaw
   try {
     input.on("error", () => {});
     const answer = new Promise((resolve, reject) => {
-      const chunks = [];
-      output.on("error", reject).on("data", chunk => {
-        chunks.push(chunk);
-        if (chunk.at(-1) !== 0) return;
-        for (const text of Buffer.concat(chunks).toString("utf8").split("\0").filter(Boolean)) {
-          const message = JSON.parse(text);
-          if (message.id === 1) resolve(message.result?.cookies);
+      let pending = "";
+      let page;
+      let navigating = false;
+      const read = () => send({ id: 5, method: "Storage.getCookies" });
+      output.setEncoding("utf8").on("error", reject).on("data", chunk => {
+        const messages = (pending + chunk).split("\0");
+        pending = messages.pop();
+        for (const text of messages) {
+          let message;
+          try { message = JSON.parse(text); } catch { return reject(new Error("Invalid browser reply")); }
+          const { id, result, method, sessionId } = message;
+          if (message.error || (id && !result)) return reject(new Error("The browser could not read the profile"));
+          if (id === 1) {
+            send({ id: 2, method: "Target.attachToTarget", params: { targetId: result.targetId, flatten: true } });
+          } else if (id === 2) {
+            page = result.sessionId;
+            send({ id: 3, method: "Page.enable", sessionId: page });
+          } else if (id === 3) {
+            send({ id: 4, method: "Page.navigate", sessionId: page, params: { url: music } });
+          } else if (id === 4) {
+            if (result.errorText) return reject(new Offline("Could not open YouTube Music"));
+            // The initial blank document may also have sent a load event.
+            navigating = true;
+          } else if (navigating && sessionId === page && method === "Page.domContentEventFired") {
+            navigating = false;
+            read();
+          } else if (id === 5) resolve(result?.cookies);
         }
       });
       limit.addEventListener("abort", () => reject(limit.reason), { once: true });
       browser.exited.then(() => reject(new Error(browser.failure || "The browser closed early")));
+      if (renew) send({ id: 1, method: "Target.createTarget", params: { url: "about:blank" } });
+      else read();
     });
-    send({ id: 1, method: "Storage.getCookies" });
     const cookies = await answer;
     if (!cookies) throw new Error("The browser returned no cookies");
     return cookies.filter(({ domain }) => /(^|\.)youtube\.com$/.test(domain));
   } finally {
     if (browser.running) {
-      send({ id: 2, method: "Browser.close" });
+      send({ id: 6, method: "Browser.close" });
       await Promise.race([browser.exited, delay(2000, undefined, { ref: false })]);
     }
-    await stop(browser, () => browser.running, 1000);
+    // Cookies already in hand are good even if the browser had to be killed.
+    await stop(browser, () => browser.running, 1000).catch(() => {});
     input.destroy();
     output.destroy();
   }

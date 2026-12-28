@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { MAX_CARDS, MAX_SHELVES, openCatalog } from "./api.mjs";
 import { openArtwork } from "./artwork.mjs";
-import { readCookies, signIn } from "./browser.mjs";
+import { readCookies, signIn, signedInSince } from "./browser.mjs";
 import { findBrowser, openProfile } from "./profile.mjs";
 import { Offline, Rejected, Session, hasAccount, openVault } from "./session.mjs";
 import { CONNECTION, startAudio } from "./stream.mjs";
@@ -58,6 +58,7 @@ export function desktop(line) {
 
 export async function run({ mode, sync }, {
   signal, profile = openProfile, vault: openStore = openVault, find = findBrowser, login = signIn, cookies: read = readCookies,
+  hasLogin = signedInSince,
   audio: openAudio = startAudio, artwork: openCovers = openArtwork, transport, retry = 1000,
 } = {}) {
   const jobs = new AbortController();
@@ -86,9 +87,33 @@ export async function run({ mode, sync }, {
     return file;
   }
 
-  function readProfile(file) {
-    reading = read(file, user.directory, { signal: stopped });
-    return reading;
+  async function whenOnline(load) {
+    for (let wait = retry; ; wait = Math.min(wait * 2, 30000)) {
+      try {
+        stopped.throwIfAborted();
+        return await load();
+      } catch (error) {
+        if (!(error instanceof Offline)) throw error;
+        show({ session: "waiting", error: "Could not reach YouTube Music. Trying again." });
+        await delay(wait, undefined, { signal: stopped });
+      }
+    }
+  }
+
+  async function readProfile(file, renew) {
+    const owner = session;
+    try {
+      reading = read(file, user.directory, { signal: stopped, renew });
+      return await reading;
+    } catch (error) {
+      if (!(error instanceof Offline) || stopped.aborted) throw error;
+      // Wait for the site, without reopening Chrome on every retry.
+      const guest = new Session({}, { transport });
+      await whenOnline(() => guest.refresh());
+      if (stopped.aborted || session !== owner) throw error;
+      reading = read(file, user.directory, { signal: stopped, renew });
+      return reading;
+    }
   }
 
   function connect(next) {
@@ -102,14 +127,22 @@ export async function run({ mode, sync }, {
       transport,
       changed: () => { if (session === next) saveSession(); },
       recover: async () => {
-        const file = find();
-        return file ? readProfile(file) : [];
+        if (stopped.aborted || session !== next) throw new Offline();
+        const file = executable();
+        if (!file) throw new Offline("Cannot open the browser");
+        try {
+          return await readProfile(file, true);
+        } catch (error) {
+          if (!stopped.aborted && session === next) finish({ session: "closed", error: "Could not refresh your login." });
+          throw error;
+        }
       },
       expired: () => {
         if (session !== next) return;
         user.forget();
         // The desktop stops this helper when it sees the final update.
-        vault.clear().catch(() => {}).then(() => finish({ session: "expired" }));
+        const error = mode === "signin" && !shown ? "Could not sign in." : "";
+        vault.clear().catch(() => {}).then(() => finish({ session: "expired", error }));
       },
     });
     return next;
@@ -117,17 +150,10 @@ export async function run({ mode, sync }, {
 
   // Turns the profile's cookies into a session once YouTube confirms the login.
   async function adopt(cookies) {
+    if (!hasAccount(cookies)) throw new Rejected();
     const next = account({ cookies });
-    for (let wait = retry; ; wait = Math.min(wait * 2, 30000)) {
-      try {
-        await next.refresh();
-        break;
-      } catch (error) {
-        if (!(error instanceof Offline)) throw error;
-        show({ session: "waiting", error: "Could not reach YouTube Music. Trying again." });
-        await delay(wait, undefined, { signal: stopped });
-      }
-    }
+    await whenOnline(() => next.refresh());
+    stopped.throwIfAborted();
     user.remember();
     connect(next);
     await saveSession();
@@ -139,16 +165,14 @@ export async function run({ mode, sync }, {
       const next = account(saved);
       connect(next);
       // Home is already loading with the saved settings.
-      next.refresh().catch(() => {});
+      next.resume().catch(() => {});
       return;
     }
     if (!user.remembered) return finish({ session: "idle" });
     const file = executable();
     if (!file) return;
-    const cookies = await readProfile(file);
     try {
-      if (!hasAccount(cookies)) throw new Rejected();
-      await adopt(cookies);
+      await adopt(await readProfile(file, true));
     } catch (error) {
       if (!(error instanceof Rejected)) throw error;
       user.forget();
@@ -159,21 +183,35 @@ export async function run({ mode, sync }, {
   async function openLogin() {
     const file = executable();
     if (!file) return;
+    if (hasLogin(user.directory)) {
+      show({ session: "checking" });
+      try {
+        await adopt(await readProfile(file, true));
+        return;
+      } catch (error) {
+        if (stopped.aborted || error instanceof Offline) throw error;
+        // The profile may be signed out or unavailable. Offer an ordinary window.
+      }
+    }
     const name = file.split(/[\\/]/).at(-1);
     const browser = /chromium/i.test(name) || /chromium[\\/]application/i.test(file) ? "Chromium"
-      : /edge/i.test(name) ? "Edge" : /brave/i.test(name) ? "Brave" : "Chrome";
+      : /edge/i.test(name) ? "Edge" : /brave/i.test(name) ? "Brave" : /chrome/i.test(name) ? "Chrome" : "";
     show({ session: "login", browser });
-    const problem = await login(file, user.directory, { signal: stopped });
+    let noticed = false;
+    const problem = await login(file, user.directory, {
+      signal: stopped,
+      onLogin() {
+        noticed = true;
+        show({ session: "signing" });
+      },
+    });
     if (stopped.aborted) return;
-    show({ session: "waiting" });
-    const unfinished = { session: "closed", error: problem || "The sign-in window closed before you signed in." };
-    const cookies = await readProfile(file);
-    if (!hasAccount(cookies)) return finish(unfinished);
+    if (problem || !noticed) return finish({ session: "closed", error: problem || "The window closed before you signed in." });
     try {
-      await adopt(cookies);
+      await adopt(await readProfile(file, false));
     } catch (error) {
       if (!(error instanceof Rejected)) throw error;
-      finish(unfinished);
+      finish({ session: "closed", error: "Could not sign in." });
     }
   }
 
@@ -193,8 +231,9 @@ export async function run({ mode, sync }, {
 
   // One account change at a time, never in the way of commands.
   function begin(job) {
-    const current = job().catch(() => {
-      if (!stopped.aborted) finish({ session: "closed", error: "Could not read your login from the browser. Try signing in again." });
+    const current = job().catch(error => {
+      if (!stopped.aborted) finish({ session: "closed", error: error instanceof Offline
+        ? "Could not reach YouTube Music. Try again." : "Could not read your login from the browser." });
     }).finally(() => { if (work === current) work = undefined; });
     work = current;
   }
@@ -243,6 +282,7 @@ export async function run({ mode, sync }, {
     audio.want(wanted);
   }
 
+  let shown = false;
   let body = "";
   let sentAt = 0;
   // The next update for the app, or nothing when it already has it.
@@ -250,11 +290,13 @@ export async function run({ mode, sync }, {
     if (last) return JSON.stringify(last);
     let next;
     let covers = [];
-    if (catalog) {
+    const data = catalog?.snapshot();
+    // A catalog starts with a placeholder account, before any request has succeeded.
+    if (data && !session.expired && (shown || !data.loading || data.settled || data.account !== "Signed in")) {
+      shown = true;
       prepare();
       const menu = catalog.takeMenu();
       if (menu) return encode(menu);
-      const data = catalog.snapshot();
       const info = audio.info(data.videoId);
       next = encode({
         ...data, audio: audio.base, duration: info?.duration || data.duration, error: data.error || info?.error || "",
@@ -262,7 +304,7 @@ export async function run({ mode, sync }, {
         upNext: data.repeat === "one" ? data.videoId : catalog.upcoming(),
       });
       covers = artwork.take(data, Math.min(ARTWORK_ROOM, MAX_BODY - 1024 - Buffer.byteLength(next)));
-    } else next = JSON.stringify(status);
+    } else next = JSON.stringify(data?.error ? { session: "waiting", error: data.error } : status);
     if (!covers.length && next === body && Date.now() - sentAt < 5000) return;
     body = next;
     sentAt = Date.now();

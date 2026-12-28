@@ -90,7 +90,8 @@ export function mergeCookies(cookies, headers) {
     const key = `${domain} ${cookie.name}`;
     const [valid] = split > 0 ? musicCookies([cookie]) : [];
     if (valid) {
-      changed ||= jar.get(key)?.value !== valid.value;
+      const old = jar.get(key);
+      changed ||= old?.value !== valid.value || (valid.expires > 0 && old.expires !== valid.expires);
       jar.set(key, valid);
     } else if (expires > 0 && expires <= Date.now() / 1000) changed = jar.delete(key) || changed;
   }
@@ -209,8 +210,21 @@ export class Session {
     return this.signed ? this.#cookies.map(({ name, value }) => `${name}=${value}`).join("; ") : "SOCS=CAI";
   }
 
+  // The startup page and the first API requests race. Either can be the first
+  // to discover a refusal, and all must share the same visit to the browser.
+  async resume() {
+    const generation = this.#generation;
+    try {
+      await this.refresh();
+    } catch (error) {
+      if (!(error instanceof Rejected) || this.expired || generation !== this.#generation) return;
+      await this.#renewOnce();
+    }
+  }
+
   /** Reads the current settings from the website. Throws Rejected when the account is signed out. */
   async refresh() {
+    const generation = this.#generation;
     const { response, accept } = await this.#fetch(ORIGIN + "/", {
       headers: {
         Cookie: this.#cookieHeader(), "User-Agent": USER_AGENT, "Accept-Language": "en",
@@ -228,7 +242,9 @@ export class Session {
       // A connection that breaks off mid-page is a network problem, not an answer.
       throw error instanceof SyntaxError || /settings/.test(error.message) ? error : new Offline("Lost the connection", { cause: error });
     }
-    if (this.signed && page.LOGGED_IN !== true) throw new Rejected("Signed out");
+    if (generation !== this.#generation || this.expired) return;
+    if (this.signed && page.LOGGED_IN === false) throw new Rejected("Signed out");
+    if (this.signed && page.LOGGED_IN !== true) throw new Error("Missing login status");
     this.#config = accountConfig(page);
     accept();
     this.#changed();
@@ -251,7 +267,7 @@ export class Session {
         if (generation !== this.#generation) continue;
         if (tried) this.#expire();
         tried = true;
-        await (this.#renewing ??= this.#renew().finally(() => { this.#renewing = undefined; }));
+        await this.#renewOnce();
       }
     }
   }
@@ -262,6 +278,11 @@ export class Session {
       this.#expired();
     }
     throw new Rejected("Signed out");
+  }
+
+  #renewOnce() {
+    this.#renewing ??= this.#renew().finally(() => { this.#renewing = undefined; });
+    return this.#renewing;
   }
 
   async #renew() {
@@ -281,7 +302,7 @@ export class Session {
       await this.refresh();
       this.#renewed = true;
     } catch (error) {
-      if (!(error instanceof Offline)) this.#expire();
+      if (error instanceof Rejected) this.#expire();
       this.#cookies = previous;
       throw error;
     }
@@ -328,6 +349,7 @@ export class Session {
   }
 
   async #send(path, body) {
+    const generation = this.#generation;
     const { user, delegated, version, visitor, country } = this.#config;
     const { response, accept } = await this.#fetch(`${ORIGIN}/youtubei/v1${path}?prettyPrint=false`, {
       method: "POST",
@@ -363,8 +385,8 @@ export class Session {
     if (failed(code)) throw new Offline("YouTube Music is busy");
     if (result.error || !response.ok) throw new Error("Music request failed");
     if (path === "/player") return result;
-    if (this.signed) this.#renewed = false;
-    else this.#config.visitor ||= result.responseContext?.visitorData ?? "";
+    if (this.signed && generation === this.#generation) this.#renewed = false;
+    if (!this.signed) this.#config.visitor ||= result.responseContext?.visitorData ?? "";
     accept();
     return result;
   }

@@ -68,6 +68,7 @@ priv fn connect(mut s: State, mut session: Session, mode: Mode) needs { Desktop,
     }
     session.mode = .Some(mode)
     session.seen = std.sys.Clock.now()
+    if s.gate is .Loading { s.turn.play() }
 }
 
 /// Ends the session and everything that belonged to it, and asks again how to start.
@@ -150,12 +151,7 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
             "unreadable" => s.error = "Could not read the answer from YouTube Music."
             "idle" => disconnect(mut sh, mut s, mut session, "")
             "closed" | "signedout" | "expired" => disconnect(mut sh, mut s, mut session, data.error)
-            // The browser is open, or the saved login waits for the network.
-            "login" => {
-                s.browser = match data.browser { "Chrome" | "Chromium" | "Brave" | "Edge" => data.browser.clone(), _ => "" }
-                s.error = ""
-            }
-            "waiting" => s.error = data.error.clone()
+            "login" | "waiting" | "signing" | "checking" => apply_live(mut s, move data, now)
             _ => {
                 if account_changed(s.live, data) {
                     clear_covers(mut sh, mut s)
