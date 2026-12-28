@@ -126,6 +126,7 @@ static void publish(const Media *info) {
 
 void bm_media_start(uint64_t host) {
     bm_menu_start();
+    bm_update_start();
     worker = dispatch_queue_create("com.vkpdeveloper.earbleed.media", DISPATCH_QUEUE_SERIAL);
 }
 

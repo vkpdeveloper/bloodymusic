@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/earbleed/main/install.
 irm https://raw.githubusercontent.com/vkpdeveloper/earbleed/main/install.ps1 | iex
 ```
 
-Run the same command again to update. You stay signed in.
+On a Mac, Earbleed tells you when there is a new version and installs it for you. On Windows and Linux, run the same command again to update. You stay signed in either way.
 
 <details>
 <summary>What you need, and what the script does</summary>

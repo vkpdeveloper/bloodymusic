@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Prints the feed that tells installed Mac apps about a new version:
+#   UPDATE_KEY="$(cat key.pem)" tools/appcast 0.3.0 earbleed-macos-universal.zip https://example.com/earbleed-macos-universal.zip
+set -euo pipefail
+version=$1 file=$2 url=$3
+signature=$(openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$UPDATE_KEY") -in "$file" | base64 -w0)
+cat <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Earbleed</title>
+    <item>
+      <title>$version</title>
+      <pubDate>$(LC_ALL=C date -uR)</pubDate>
+      <sparkle:version>$version</sparkle:version>
+      <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="$url" length="$(stat -c %s "$file")" type="application/octet-stream" sparkle:edSignature="$signature"/>
+    </item>
+  </channel>
+</rss>
+XML

@@ -131,11 +131,17 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           gh run download "$GITHUB_RUN_ID" --dir artifacts
           mkdir release
           mv artifacts/*/* release/
           cd release
           sha256sum -- * > SHA256SUMS
+          file=earbleed-macos-universal.zip
+          ../tools/appcast "${VERSION#v}" "$file" "$GITHUB_SERVER_URL/$GH_REPO/releases/download/v${VERSION#v}/$file" > appcast.xml
           gh release create "v${VERSION#v}" --target "$GITHUB_SHA" --title "Earbleed ${VERSION#v}" --generate-notes -- *

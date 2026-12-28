@@ -35,9 +35,17 @@ case "$platform" in
         lipo "$bin" -verify_arch x86_64
         cp tools/Info.plist "$app/Contents/"
         if [[ -n ${VERSION:-} ]]; then
-            plutil -replace CFBundleShortVersionString -string "${VERSION#v}" "$app/Contents/Info.plist"
+            for key in CFBundleShortVersionString CFBundleVersion; do
+                plutil -replace "$key" -string "${VERSION#v}" "$app/Contents/Info.plist"
+            done
         fi
         cp tools/icon/AppIcon.icns "$assets/"
+        sparkle=out/Sparkle-2.11.1.tar.xz
+        [[ -f $sparkle ]] || curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/${sparkle#out/}" -o "$sparkle"
+        echo "d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98  $sparkle" | shasum -a 256 -c -
+        mkdir "$app/Contents/Frameworks"
+        tar -xf "$sparkle" -C "$app/Contents/Frameworks" ./Sparkle.framework
         ;;
 esac
 

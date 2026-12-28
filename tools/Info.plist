@@ -11,6 +11,11 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>SUFeedURL</key><string>https://github.com/vkpdeveloper/earbleed/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>c8FUHQgmrm66cfjTTvLajjhFi7nZo97uzvLLZ59Tjt4=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>3600</integer>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

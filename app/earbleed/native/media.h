@@ -34,6 +34,7 @@ void bm_media_reset(void);
 void bm_menu_start(void);
 void bm_menu_now(const Media *info);
 void bm_menu_end(void);
+void bm_update_start(void);
 #ifdef __OBJC__
 @class NSImage;
 void bm_menu_cover(uint64_t serial, NSImage *image);

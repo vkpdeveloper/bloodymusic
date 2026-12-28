@@ -17,4 +17,7 @@ licenses/YouTube-Music-GPUI-MIT.txt for the copyright and MIT license.
 Packaged builds include the Node.js runtime. Its license and third-party
 notices are included in service/LICENSE alongside the runtime.
 
+The Mac app includes Sparkle 2.11.1, which installs updates. See
+licenses/Sparkle.txt.
+
 Earbleed is an independent client and is not affiliated with Google or YouTube.
