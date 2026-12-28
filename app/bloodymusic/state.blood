@@ -24,6 +24,11 @@ struct State {
     recent: Vec<Card>
     shelves: Vec<Shelf>
     images: Map<str, ui.ImageId> = Map.new()
+    covers: Map<str, Cover> = Map.new()
+    cover_order: Vec<str> = []
+    // Drawing counts frames and marks the covers it shows, so only those are decoded.
+    frame: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    offscreen: std.cell.Cell<bool> = std.cell.Cell.new(false)
     offsets: Map<str, u64> = Map.new()
     filter: Kind = .All
     query: str = ""
@@ -44,6 +49,13 @@ struct State {
     connecting: bool = false
     after_connect: Option<Command> = .None
     live: Live = Live {}
+    page_target: u64 = 0
+    // Artwork of the card that opened this page.
+    page_cover: str = ""
+    // Shelves around the visible part of the page. The others don't load their artwork.
+    near_first: u64 = 0
+    near_last: u64 = 3
+    more_sent: u64 = 0
     pending: Vec<Command> = []
 }
 
@@ -55,7 +67,7 @@ enum Msg {
 }
 
 fn request(mut s: State, action: str, value: str = "") {
-    if !s.connected && action != "connect" && action != "disconnect" && action != "folder" && action != "copy" && action != "website" {
+    if !s.connected && action != "connect" && action != "disconnect" && action != "copy" && action != "website" {
         if action == "suggest" { return }
         s.after_connect = .Some(Command { action: action.clone(), value: value.clone() })
         s.panel = "account"
@@ -69,7 +81,41 @@ fn request(mut s: State, action: str, value: str = "") {
     }
     if s.pending.len() < 32 {
         s.pending.push(Command { action: action.clone(), value: value.clone() })
+        if s.connected { show_page(mut s, action, value) }
     }
+}
+
+priv fn page_view(url: str) -> str {
+    let path = url.replace("https://music.youtube.com/", "").split("?")[0].clone()
+    for view in ["explore", "history", "charts", "new_releases", "moods_and_genres", "podcasts", "playlist"] {
+        if path == view { return move path }
+    }
+    if path.starts_with("channel/") || path.starts_with("browse/UC") { return "artist" }
+    if path.starts_with("browse/MPRE") || path.starts_with("browse/MPAL") { return "album" }
+    if path.starts_with("browse/MPSP") || path.starts_with("browse/MPED") { return "podcast" }
+    if path.starts_with("browse/") { "playlist" } else { "" }
+}
+
+/// Switch to a page as soon as it's clicked. Its content arrives with a later snapshot.
+priv fn show_page(mut s: State, action: str, value: str) {
+    let view = match action {
+        "home" | "explore" | "library" | "search" => action.clone()
+        "mood" => "home"
+        "open" => page_view(value)
+        _ => ""
+    }
+    if view.is_empty() { return }
+    if s.live.view != view { s.live.moods.clear() }
+    s.page_target = std.num.max(s.page_target, s.live.page) + 1
+    s.page_cover = ""
+    s.live.view = move view
+    s.live.heading = if action == "search" { value.clone() } else { "" }
+    s.live.loading = true
+    s.live.more = false
+    s.live.shelves.clear()
+    s.shelves.clear()
+    s.recent.clear()
+    s.error = ""
 }
 
 fn close_overlays(mut s: State) {
@@ -133,7 +179,13 @@ priv fn open_item(mut s: State, card: Card) {
     s.panel = ""
     s.query = ""
     if card.url.is_empty() { request(mut s, "search", card.name) }
-    else { request(mut s, "open", card.url) }
+    else {
+        request(mut s, "open", card.url)
+        if s.connected && watch_video_id(card.url).is_empty() {
+            s.live.heading = card.name.clone()
+            s.page_cover = card.cover.clone()
+        }
+    }
 }
 
 fn transport(mut s: State, action: str, value: str) {
@@ -181,7 +233,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.suggest = true
             refresh_suggestions(mut s)
             if s.query.is_empty() { cmds.focus(field) }
-            if s.connected { cmds.after(std.time.millis(200), .CompleteQuery(s.query.clone())) }
+            if s.connected { cmds.after(std.time.millis(90), .CompleteQuery(s.query.clone())) }
         }
         .CompleteQuery(q) => {
             if s.suggest && s.connected && q == s.query { request(mut s, "suggest", q) }
@@ -218,7 +270,19 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             cmds.focus(ui.Id.none())
         }
         .ToggleLibrary => s.collapsed = !s.collapsed
-        .Filter(k) => s.filter = if s.filter == k { .All } else { k }
+        .Filter(k) => {
+            s.filter = if s.filter == k { .All } else { k }
+            if s.connected && s.live.view == "library" {
+                let page = match s.filter {
+                    .Playlists => "playlists"
+                    .Albums => "albums"
+                    .Artists => "artists"
+                    .Podcasts => "podcasts"
+                    _ => "all"
+                }
+                request(mut s, "library", page)
+            }
+        }
         .ToggleSort => {
             s.alphabetical = !s.alphabetical
             sort_library(mut s)
@@ -247,13 +311,20 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             let was_open = s.options
             close_overlays(mut s)
             if p == "menu" { s.options = !was_open }
-            else if p == "account" && !s.connected && !s.connecting {
+            else if p == "account" && s.live.account.is_empty() {
                 s.panel = "account"
-                request(mut s, "connect")
+                if !s.connecting { request(mut s, if s.connected { "signin" } else { "connect" }) }
             }
-            else if p == "account" && s.connected && s.live.account.is_empty() && s.panel != "account" {
+            else if p == "account" && s.panel != "account" {
                 s.panel = "account"
-                request(mut s, "signin")
+                if s.connected { request(mut s, "profile") }
+            }
+            else if p == "lyrics" || p == "related" {
+                if s.connected {
+                    request(mut s, p)
+                    s.live.extrasLoading = true
+                }
+                s.panel = move p
             }
             else if p == "explore" || p == "library" {
                 s.query = ""

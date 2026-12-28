@@ -1,0 +1,169 @@
+namespace bloodymusic
+
+@derive(std.Json)
+struct PlayerEvent {
+    position: u64 = 0
+    duration: u64 = 0
+    playing: bool = false
+    ended: bool = false
+    error: str = ""
+}
+
+// Calls for the native player. See native/player.m.
+@derive(Copy, Eq)
+enum PlayerCall {
+    Play(u64)
+    Pause
+    Resume
+    Seek(u64)
+    Volume(u64)
+}
+
+struct Player {
+    // Address of the helper's audio server.
+    audio: str = ""
+    warm: bool = false
+    opened: str = ""
+    // A clicked song that is already playing, until the helper reports it.
+    requested: str = ""
+    serial: u64 = 0
+    level: f64 = 100.0
+    muted: bool = false
+    event: PlayerEvent = PlayerEvent {}
+    // The error on screen because of the last song that failed.
+    failure: str = ""
+    calls: Vec<PlayerCall> = []
+}
+
+fn close_player(mut player: Player) needs { Desktop } {
+    if !player.opened.is_empty() { let _ = Desktop.control(4, 0) }
+    player = Player { level: player.level, muted: player.muted }
+}
+
+priv fn play_video(mut player: Player, id: str, start: u64) -> bool {
+    if player.audio.is_empty() || !queue_id_valid(id) { return false }
+    player.opened = id.clone()
+    // Show the song as playing right away.
+    player.event = PlayerEvent { position: start, playing: true }
+    player.calls.clear()
+    player.calls.push(.Play(start))
+    true
+}
+
+// Handles playback commands. Returns false for the ones the helper needs too.
+fn player_command(mut player: Player, command: Command) -> bool {
+    match command.action {
+        "open" => {
+            // Play a clicked song now, while the helper finds its queue and details.
+            let id = watch_video_id(command.value)
+            player.requested = if play_video(mut player, id, 0) { id.clone() } else { "" }
+            return false
+        }
+        "next" | "previous" | "ended" | "playShelf" => {
+            player.requested = ""
+            return false
+        }
+        "toggle" => {
+            if player.opened.is_empty() { return true }
+            if player.event.ended || !player.event.error.is_empty() {
+                let id = player.opened.clone()
+                let start = if player.event.ended { 0 } else { player.event.position }
+                let _ = play_video(mut player, id, start)
+            } else {
+                player.calls.push(if player.event.playing { .Pause } else { .Resume })
+                player.event.playing = !player.event.playing
+            }
+        }
+        "seek" => {
+            let seconds = std.num.parse_f64_bytes(std.bytes.of_str(command.value)) ?? return true
+            if player.opened.is_empty() { return true }
+            let position = (std.f64.clamp(seconds, 0.0, 604800.0) * 1000.0).to_u64()
+            if player.event.ended {
+                let id = player.opened.clone()
+                let _ = play_video(mut player, id, position)
+            } else {
+                player.event.position = position
+                player.calls.push(.Seek(position))
+            }
+        }
+        "volume" | "mute" => {
+            if command.action == "volume" {
+                let n = std.num.parse_f64_bytes(std.bytes.of_str(command.value)) ?? return true
+                player.level = std.f64.clamp(n, 0.0, 100.0)
+                player.muted = false
+            } else if player.level == 0.0 {
+                player.level = 100.0
+                player.muted = false
+            } else { player.muted = !player.muted }
+            player.calls.push(.Volume(if player.muted { 0 } else { player.level.to_u64() }))
+        }
+        _ => return false
+    }
+    true
+}
+
+// The app owns the playing state, position and volume. The helper knows the exact duration.
+fn show_player(player: Player, mut data: Live) {
+    data.volume = if player.muted { 0.0 } else { player.level }
+    data.playing = player.event.playing
+    data.position = player.event.position.to_f64() / 1000.0
+    if data.videoId != player.opened || data.duration <= 0.0 { data.duration = player.event.duration.to_f64() / 1000.0 }
+}
+
+fn player_update(mut player: Player, mut data: Live) {
+    // Updates about the login alone carry no playback state.
+    if !data.audio.is_empty() { player.audio = data.audio.clone() }
+    if !data.audio.is_empty() && data.playSerial != player.serial {
+        player.serial = data.playSerial
+        if player.requested.is_empty() { let _ = play_video(mut player, data.videoId, 0) }
+        if player.requested == data.videoId { player.requested = "" }
+    }
+    show_player(player, mut data)
+    // The helper can say why a song failed. The native player only knows that it did.
+    if data.error.is_empty() { data.error = player.event.error.clone() }
+}
+
+fn player_event(mut player: Player, mut s: State, move event: PlayerEvent) {
+    if event.ended && !player.event.ended { request(mut s, "ended") }
+    if !event.error.is_empty() {
+        let explained = s.live.videoId == player.opened && !s.live.error.is_empty()
+        s.error = if explained { s.live.error.clone() } else { event.error.clone() }
+        player.failure = s.error.clone()
+    } else if !player.failure.is_empty() {
+        if s.error == player.failure { s.error = "" }
+        player.failure = ""
+    }
+    player.event = move event
+    show_player(player, mut s.live)
+}
+
+fn run_player(mut player: Player) needs { Desktop } {
+    // Load the system's player before the first song needs it, but after the window is up.
+    if !player.warm && !player.audio.is_empty() {
+        player.warm = true
+        let _ = Desktop.warm_player()
+    }
+    for call in std.mem.take(mut player.calls) {
+        match call {
+            .Play(start) => {
+                if Desktop.play(std.bytes.of_str("${player.audio}${player.opened}.m4a"), start) == 0 {
+                    player.event = PlayerEvent { error: "Could not play this song." }
+                }
+            }
+            .Pause => { let _ = Desktop.control(0, 0) }
+            .Resume => { let _ = Desktop.control(1, 0) }
+            .Seek(position) => { let _ = Desktop.control(2, position) }
+            .Volume(level) => { let _ = Desktop.control(3, level) }
+        }
+    }
+}
+
+fn poll_player(mut player: Player, mut s: State, mut buffer: [u8]) -> bool needs { Desktop } {
+    run_player(mut player)
+    if player.opened.is_empty() { return false }
+    let n = Desktop.poll_player(mut buffer)
+    if n == 0 || n > buffer.len { return false }
+    let event = std.json.decode_bytes<PlayerEvent>(buffer[0..n]) catch { std.json.Bad { .. } => return false }
+    player_event(mut player, mut s, move event)
+    true
+}

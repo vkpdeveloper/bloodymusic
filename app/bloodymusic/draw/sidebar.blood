@@ -37,23 +37,18 @@ fn sidebar(mut v: ui.View<Msg>, s: State, w: f32) {
                         bg: .Some(ink(0x1c1c1c))
                         hover_bg: .Some(ink(0x383838))
                     })
-                    v.row("playlist", ui.Box { h: px(36.0), gap: 8.0, align: .Center, justify: .Center, style: button }) { v =>
-                        if guest {
+                    if guest {
+                        v.row("signin", ui.Box { h: px(36.0), align: .Center, justify: .Center, style: button }) { v =>
                             v.on_click(.Panel("account"))
                             v.text("label", "Sign in", v.style(type_of(14.0, MEDIUM, 0xf1f1f1)))
-                        } else {
-                            v.on_click(.Command("newPlaylist", ""))
-                            icon(mut v, s, "plus", 20.0, 20.0)
-                            v.text("label", "New playlist", v.style(type_of(14.0, MEDIUM, 0xffffff)))
                         }
                     }
                 }
                 if guest {
                     v.col("info", ui.Box { pad: ui.Insets { top: 8.0, left: 16.0, right: 16.0 } }) { v =>
                         let style = v.style(type_of(12.0, REGULAR, 0x909090))
-                        v.text_box("first", "Sign in to create and share playlists,", .Fill, px(18.0), style)
-                        v.text_box("next", "get personalised recommendations", .Fill, px(18.0), style)
-                        v.text_box("last", "and more.", .Fill, px(18.0), style)
+                        v.text_box("first", "Sign in to see your playlists", .Fill, px(18.0), style)
+                        v.text_box("next", "and recommendations.", .Fill, px(18.0), style)
                     }
                 } else {
                     v.spacer("gap", .Fill, px(16.0))
@@ -68,18 +63,9 @@ fn sidebar(mut v: ui.View<Msg>, s: State, w: f32) {
 priv fn sidebar_playlists(mut v: ui.View<Msg>, s: State) {
     let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ink(0x1a1a1a)) })
     v.scroll("items", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
-        for i in 0..s.library.len() {
-            let c = s.library[i]
-            let author = if !c.note.is_empty() { c.note } else {
-                match c.kind {
-                    .Playlists => if !s.live.account.is_empty() { s.live.account } else { "Playlist" }
-                    .Albums => "Album"
-                    .Artists => "Artist"
-                    .Podcasts => "Podcast"
-                    .Folder => "Folder"
-                    .All => "Song"
-                }
-            }
+        for i in 0..s.live.playlists.len() {
+            let c = live_card(s.live.playlists[i], s.live.videoId)
+            let author = if !c.note.is_empty() { c.note } else { "Playlist" }
             v.col_ix(i, ui.Box { h: px(56.0), justify: .Center, pad: ui.Insets.xy(16.0, 0.0), gap: 2.0, style }) { v =>
                 v.on_click(.Open(c.clone()))
                 v.describe(0u8, c.name)

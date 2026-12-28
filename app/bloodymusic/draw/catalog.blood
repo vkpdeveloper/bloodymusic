@@ -54,7 +54,7 @@ fn library_page(mut v: ui.View<Msg>, s: State, width: f32) {
             catalog_tile(mut v, s, i, c, size)
         }
     }
-    if empty {
+    if empty && !s.live.loading {
         line(mut v, "empty", "Nothing here yet", .Fill, type_of(16.0, REGULAR, DIM))
     }
 }
@@ -120,6 +120,7 @@ fn explore_page(mut v: ui.View<Msg>, s: State, width: f32) {
         if !s.connected && i != 2 { continue }
         let shelf = s.shelves[i]
         if shelf.cards.is_empty() { continue }
+        hide_far(s, i)
         v.col_ix(i, ui.Box { gap: 16.0, pad: ui.Insets { top: if small { 48.0 } else { 88.0 } } }) { v =>
             catalog_shelf(mut v, s, width, i)
         }
@@ -156,6 +157,7 @@ fn destination_page(mut v: ui.View<Msg>, s: State, width: f32) {
     for i in 0..s.shelves.len() {
         let shelf = s.shelves[i]
         if shelf.cards.is_empty() { continue }
+        hide_far(s, i)
         v.col_ix(i, ui.Box { gap: 16.0, pad: ui.Insets { top: 32.0 } }) { v =>
             if shelf.name != heading && !shelf.name.is_empty() {
                 line(mut v, "label", shelf.name, .Fill, card_type(shelf.name, 24.0, TITLE, TEXT))

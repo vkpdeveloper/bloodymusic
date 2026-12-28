@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Install just the Node runtime and its license. Recheck cached archives on every build.
+set -euo pipefail
+
+version=v24.24.0
+cache=out/node-archives
+dest=${1:-out/node}
+mkdir -p "$cache" "$dest"
+work=$(mktemp -d "$cache/setup.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+extract_node() {
+    local base="node-$version-$1" sha=$2 ext=tar.gz
+    if [[ $1 == win-x64 ]]; then ext=zip; fi
+    local file="$base.$ext"
+    local archive="$cache/$file"
+    if [[ ! -f $archive ]]; then
+        curl --fail --silent --show-error --location --retry 3 \
+            "https://nodejs.org/dist/$version/$file" -o "$work/$file"
+        archive="$work/$file"
+    fi
+
+    if [[ $OSTYPE == darwin* ]]; then
+        printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c -
+    else
+        printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+    fi
+    if [[ $archive != "$cache/$file" ]]; then mv "$archive" "$cache/$file"; fi
+
+    if [[ $ext == zip ]]; then
+        7z x -y "-o$work" "$cache/$file" "$base/node.exe" "$base/LICENSE" >/dev/null
+    else
+        tar -xzf "$cache/$file" -C "$work" "$base/bin/node" "$base/LICENSE"
+    fi
+}
+
+# From https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
+case "$(uname -s)" in
+    Linux)
+        extract_node linux-x64 dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+        cp "$work/node-$version-linux-x64/"{bin/node,LICENSE} "$dest/"
+        ;;
+    MINGW*|MSYS*)
+        extract_node win-x64 97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc
+        cp "$work/node-$version-win-x64/"{node.exe,LICENSE} "$dest/"
+        ;;
+    Darwin)
+        extract_node darwin-arm64 a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+        extract_node darwin-x64 584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272
+        cp "$work/node-$version-darwin-arm64/LICENSE" "$dest/"
+        lipo -create "$work/node-$version-darwin-"{arm64,x64}/bin/node -output "$dest/node"
+        lipo "$dest/node" -verify_arch arm64
+        lipo "$dest/node" -verify_arch x86_64
+        codesign --force --sign - "$dest/node"
+        codesign --verify --strict "$dest/node"
+        ;;
+    *) echo "Unsupported platform" >&2; exit 1 ;;
+esac

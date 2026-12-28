@@ -1,7 +1,7 @@
 namespace bloodymusic
 
 /// Render through the same window and draw function, without the host's sample keystrokes.
-fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 3 {
         std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FILE.png WIDTH HEIGHT [SCROLL] [PANEL] [SNAPSHOT.json]")
@@ -18,17 +18,18 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
     if args.len() > 5 {
         let json = std.sys.Fs.read(args[5]) ?? return 1
         let live = parse_live(json) ?? return 1
-        let session = Session {}
-        receive_art(mut sh, mut s, mut session, live.artKey, live.artData)
+        for art in live.artwork { receive_cover(mut sh, mut s, art.key, art.data) }
         apply_live(mut s, move live)
         if s.live.view == "search" { s.query = s.live.heading.clone() }
     }
     if args.len() > 4 {
         match args[4] {
             "home" => ()
-            "waiting" => {
+            "waiting" | "login" => {
                 s.panel = "account"
+                s.connected = false
                 s.connecting = true
+                s.live.session = args[4].clone()
             }
             "menu" => s.options = true
             "suggest" => {
@@ -47,18 +48,20 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
                     s.panel = "queue"
                 }
             }
-            "account" | "now" | "queue" | "history" | "explore" | "library" | "related" => s.panel = args[4].clone()
+            "account" | "now" | "lyrics" | "queue" | "history" | "explore" | "library" | "related" => s.panel = args[4].clone()
             _ => return 1
         }
     }
     let scene = ui.Scene.open<Msg>(256, w.to_f32(), h.to_f32())
     defer scene.close()
-    for i in 0u64..5 {
+    for i in 0u64..12 {
         if i == 2 && args.len() > 3 {
             let dy = std.num.parse_u64(args[3]) ?? return 1
-            scene.input_with(mut s, .Wheel { x: w.to_f32() - 80.0, y: 280.0, dy: dy.to_f32() }, draw, on)
+            scene.input_with(mut s, .Wheel { x: w.to_f32() * 0.75, y: 280.0, dy: dy.to_f32() }, draw, on)
         }
         scene.input_with(mut s, .Tick { now_ns: 1_000_000_000 + i * 16_666_667 }, draw, on)
+        while load_drawn_covers(mut sh, mut s) is .Unfinished {}
+        let _ = follow_scroll(mut s, scene)
         scene.invalidate()
         let kind = scene.step_host_with(s, mut sh, draw)
         if !(kind is .Idle) { let _ = sh.present_offscreen(mut scene, kind, false) }

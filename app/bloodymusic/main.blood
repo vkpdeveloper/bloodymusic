@@ -46,7 +46,9 @@ fn load_covers(mut sh: ui.Window, mut images: Map<str, ui.ImageId>, cards: Vec<C
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host, Desktop } {
         Desktop.prepare()
-        let sh = ui.Window.open(1280.0, 820.0, "Bloody Music", .Dark, .Standard { min_w_pt: 360.0, min_h_pt: 420.0 })
+        let sh = ui.Window.open(1280.0, 820.0, "Bloody Music", .Dark, .Standard {
+            unified_toolbar: std.os.macos(), min_w_pt: 360.0, min_h_pt: 420.0
+        })
         if !sh.is_open() { return 2 }
         defer sh.close()
         let s = demo()

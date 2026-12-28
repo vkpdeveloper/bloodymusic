@@ -10,4 +10,12 @@ licenses/Blood-THIRD-PARTY-NOTICES.md and licenses/Blood-UNICODE-LICENSE.txt.
 The Linux package includes wgpu-native v29.0.1.1 under the MIT license.
 See licenses/wgpu-native-MIT.txt.
 
+The song stream lookup, account request signing and page parsing in service/
+are ported from YouTube Music GPUI by Akshar,
+https://github.com/AksharP5/yt-music-gpui. See
+licenses/YouTube-Music-GPUI-MIT.txt for the copyright and MIT license.
+
+Packaged builds include the Node.js runtime. Its license and third-party
+notices are included in service/LICENSE alongside the runtime.
+
 Bloody Music is an independent client and is not affiliated with Google or YouTube.

@@ -7,6 +7,7 @@ struct Item {
     cover: str = ""
     url: str = ""
     kind: str = "track"
+    pinned: bool = false
 }
 
 @derive(std.Json)
@@ -16,11 +17,32 @@ struct LiveShelf {
 }
 
 @derive(std.Json)
+struct Artwork { key: str = "", data: str = "" }
+
+@derive(std.Json)
 struct Live {
+    artwork: Vec<Artwork> = []
+    // Loopback base URL of the helper's audio server. The app plays audio + videoId + ".m4a".
+    audio: str = ""
+    // The current page has more shelves to load.
+    more: bool = false
+    // Counts page changes, so the app can tell a page it left from the one it asked for.
+    page: u64 = 0
+    loading: bool = false
+    lyrics: str = ""
+    lyricsSource: str = ""
+    related: Vec<Item> = []
+    extrasLoading: bool = false
+    playSerial: u64 = 0
+    session: str = ""
     account: str = ""
+    avatar: str = ""
+    handle: str = ""
     view: str = "home"
     heading: str = ""
+    playlists: Vec<Item> = []
     library: Vec<Item> = []
+    moods: Vec<str> = []
     shelves: Vec<LiveShelf> = []
     suggestions: Vec<Item> = []
     suggestionQuery: str = ""
@@ -36,8 +58,6 @@ struct Live {
     liked: bool = false
     shuffle: bool = false
     repeat: str = ""
-    artKey: str = ""
-    artData: str = ""
     error: str = ""
 }
 
@@ -60,14 +80,22 @@ fn parse_live(bytes: [u8]) -> Option<Live> {
     if bytes.len > 512 * 1024 { return .None }
     let data = std.json.decode_bytes<Live>(bytes) catch { std.json.Bad { .. } => return .None }
     if data.account.len > 512 || data.view.len > 64 || data.title.len > 1024 || data.artist.len > 2048 ||
-        data.heading.len > 1024 || data.error.len > 1024 || data.videoId.len > 128 ||
-        data.artKey.len > 4096 || data.artData.len > 96 * 1024 { return .None }
-    // Mirror the extension's bounds before expanding the snapshot into UI nodes.
+        data.heading.len > 1024 || data.error.len > 1024 || data.videoId.len > 128 { return .None }
+    // Mirror the page adapter's bounds before expanding the snapshot into UI nodes.
+    if data.avatar.len > 4096 || !data.avatar.starts_with("https://") { data.avatar = "" }
+    if data.audio.len > 256 || !data.audio.starts_with("http://127.0.0.1:") { data.audio = "" }
+    if data.handle.len > 512 { data.handle = "" }
+    if data.moods.len() > 80 { data.moods.truncate(80) }
+    data.moods.retain(|name: str| -> bool { !name.trim().is_empty() && name.len <= 256 })
+    limit_items(mut data.playlists, 80)
     limit_items(mut data.library, 80)
+    if data.artwork.len() > 16 || data.lyrics.len > 65536 || data.lyricsSource.len > 1024 { return .None }
+    data.artwork.retain(|art: Artwork| -> bool { art.key.len <= 4096 && art.data.len <= 160 * 1024 })
+    limit_items(mut data.related, 80)
     limit_items(mut data.queue, 80)
     limit_items(mut data.suggestions, 9)
     if data.suggestionQuery.len > 2048 { data.suggestionQuery = "" }
-    if data.shelves.len() > 10 { data.shelves.truncate(10) }
+    if data.shelves.len() > 30 { data.shelves.truncate(30) }
     for i in 0..data.shelves.len() {
         limit_items(mut data.shelves[i].cards, 30)
     }
@@ -88,12 +116,18 @@ priv fn live_card(item: Item, video: str) -> Card {
     }
     let playing = !video.is_empty() && (item.url.contains("?v=$video") || item.url.contains("&v=$video"))
     let cover = if item.cover.starts_with("https://") && item.cover.len <= 4096 { item.cover.clone() } else { "placeholder" }
-    Card { name: item.title.clone(), note: item.subtitle.clone(), url: item.url.clone(), cover, kind, playing }
+    Card { name: item.title.clone(), note: item.subtitle.clone(), url: item.url.clone(), cover, kind, playing, pinned: item.pinned }
 }
 
 fn sort_library(mut s: State) {
     if s.connected {
         s.library = [live_card(item, s.live.videoId) for item in s.live.library]
+        // The guide can include pinned playlists absent from the current Library page.
+        for item in s.live.playlists {
+            if !s.library.any(|c: Card| -> bool { c.url == item.url }) {
+                s.library.push(live_card(item, s.live.videoId))
+            }
+        }
     } else {
         s.library = demo().library
     }
@@ -102,17 +136,75 @@ fn sort_library(mut s: State) {
     }
 }
 
+fn account_changed(previous: Live, next: Live) -> bool {
+    if !previous.handle.is_empty() && !next.handle.is_empty() && previous.handle != next.handle { return true }
+    if !previous.avatar.is_empty() && !next.avatar.is_empty() && previous.avatar != next.avatar { return true }
+    if previous.account == next.account { return false }
+    // The profile menu can provide a name for an account initially identified by its avatar.
+    if !previous.account.is_empty() && !next.account.is_empty() && (previous.account == "Signed in" || next.account == "Signed in") {
+        if !previous.avatar.is_empty() && previous.avatar == next.avatar { return false }
+        if !previous.handle.is_empty() && previous.handle == next.handle { return false }
+    }
+    true
+}
+
 fn apply_live(mut s: State, move data: Live) {
-    // The site can hide its sidebar on a search or album page. Never carry it across accounts.
-    if data.library.is_empty() {
-        if data.view == "library" {
+    if data.session == "expired" || (!s.live.account.is_empty() && data.account.trim().is_empty()) {
+        data = Live { session: "expired" }
+        s.panel = "account"
+        s.after_connect = .None
+    }
+    let changed = account_changed(s.live, data)
+    if data.session != "expired" && !changed && data.error.is_empty() && data.page >= s.live.page && data.page < s.page_target {
+        // This was sent before the helper saw the last click. Keep the page the user chose.
+        data.view = s.live.view.clone()
+        data.heading = s.live.heading.clone()
+        data.moods = s.live.moods.clone()
+        data.shelves.clear()
+        data.library.clear()
+        data.more = false
+        data.loading = true
+    } else {
+        if data.page != s.page_target { s.page_cover = "" }
+        s.page_target = data.page
+    }
+    if data.loading && data.view == s.live.view {
+        if data.heading.is_empty() { data.heading = s.live.heading.clone() }
+        if data.moods.is_empty() { data.moods = s.live.moods.clone() }
+    }
+    if data.account.trim().is_empty() {
+        data.account = ""
+        data.handle = ""
+        data.avatar = ""
+        data.playlists.clear()
+        data.library.clear()
+    } else {
+        // Navigation can temporarily hide the guide and account details.
+        if s.connected && !changed {
+            if data.account == "Signed in" { data.account = s.live.account.clone() }
+            if data.avatar.is_empty() { data.avatar = s.live.avatar.clone() }
+            if data.handle.is_empty() { data.handle = s.live.handle.clone() }
+            if data.playlists.is_empty() { data.playlists = s.live.playlists.clone() }
+            if data.library.is_empty() && (data.loading || data.view != "library") { data.library = s.live.library.clone() }
+        }
+        if data.view == "library" && data.library.is_empty() {
             for row in data.shelves { data.library.append_cloned(row.cards) }
-        } else if s.connected && data.account == s.live.account {
-            data.library = s.live.library.clone()
+        }
+        if data.playlists.is_empty() {
+            data.playlists = [item.clone() for item in data.library if item.kind == "playlist"]
         }
     }
     let suggestions_changed = data.suggestionQuery != s.live.suggestionQuery || data.suggestions.len() != s.live.suggestions.len()
-    if s.connected && s.live.account != data.account {
+    if s.panel == "account" && !data.account.is_empty() && s.live.account.is_empty() {
+        s.panel = ""
+    }
+    if data.account.is_empty() && s.live.session == "expired" { data.session = "expired" }
+    if changed || data.page != s.live.page { s.more_sent = 0 }
+    if changed && (s.connected || !s.live.account.is_empty()) {
+        s.query = ""
+        s.filter = .All
+        s.suggestions.clear()
+        s.pending.clear()
         s.offsets = Map.new()
         s.search_history.clear()
         close_overlays(mut s)

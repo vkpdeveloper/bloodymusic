@@ -16,7 +16,7 @@ fn options_menu(mut v: ui.View<Msg>, s: State, w: f32) {
     // The header reserves at least the full sidebar width, even when collapsed.
     let layout = header_layout(s, w, 0.0)
     let right = layout.pad + layout.pill + layout.margin
-    let top = 32.0 + layout.control * 0.5 + 4.0
+    let top = (layout.height + layout.control) * 0.5 + 4.0
     let signed = s.connected && !s.live.account.trim().is_empty()
     let width = std.f32.min(256.0, w - right - 8.0)
     let overlay = v.style(ui.Style { overlay: true, blocks_input: true })
@@ -35,7 +35,6 @@ fn options_menu(mut v: ui.View<Msg>, s: State, w: f32) {
                 option_row(mut v, s, "queue", "queue", "Queue", .Panel("queue"))
                 option_row(mut v, s, "library", "library", "Library", .Panel("library"))
                 option_row(mut v, s, "history", "history", "History", .Command("open", "https://music.youtube.com/history"))
-                option_row(mut v, s, "show", "music", "Open YouTube Music", .Command("show", ""))
                 if !s.live.queue.is_empty() {
                     option_row(mut v, s, "clearQueue", "close", "Clear queue", .Command("clearQueue", ""))
                 }

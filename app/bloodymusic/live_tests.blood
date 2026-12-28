@@ -12,6 +12,8 @@ test "a playback update accepts partial metadata and only usable YouTube Music l
     assert data is .Some(d) && d.queue.len() == 1 && d.queue[0].title == "Safe"
     assert data is .Some(d) && d.videoId == "a1" && d.position == 130.5 && d.volume == 0.0
     assert parse_live(r#"{"duration": "wrong type"}"#) is .None
+    assert parse_live(r#"{"audio": "http://127.0.0.1:4000/ab/"}"#) is .Some(d) && !d.audio.is_empty()
+    assert parse_live(r#"{"audio": "http://127.0.0.1.example.org/ab/"}"#) is .Some(d) && d.audio.is_empty()
 }
 
 test "library order survives navigation but another account gets a clean sidebar" {
@@ -29,4 +31,77 @@ test "library order survives navigation but another account gets a clean sidebar
     assert s.library[0].name == "Zulu"
     apply_live(mut s, Live { account: "Second", view: "search" })
     assert s.library.is_empty()
+}
+
+test "session expiry clears personal data and sign-in reconnects without restarting" {
+    let s = demo()
+    let song = Item { title: "My song", url: "https://music.youtube.com/watch?v=aaaaaaaaaaa" }
+    apply_live(mut s, Live { account: "Listener", queue: [song.clone()], library: [song] })
+    s.query = "private search"
+    s.search_history = ["private search"]
+    s.suggest = true
+    s.panel = "queue"
+    request(mut s, "toggle")
+    let expired = parse_live(r#"{"session":"expired",
+        "shelves":[{"name":"Previous recommendations","cards":[{"title":"Old","url":"https://music.youtube.com/watch?v=x"}]}]}"#) ?? Live { account: "Invalid session" }
+    apply_live(mut s, move expired)
+    assert s.panel == "account" && s.connected && s.live.account.is_empty()
+    assert s.library.is_empty() && s.live.queue.is_empty() && s.pending.is_empty() && s.shelves.is_empty()
+    assert s.query.is_empty() && s.search_history.is_empty() && !s.suggest
+    // The helper carries on as a guest. The account panel still says what happened.
+    apply_live(mut s, Live { page: 7, heading: "Home" })
+    assert s.live.session == "expired" && s.panel == "account"
+    transport(mut s, "signin", "")
+    assert s.pending.len() == 1 && s.pending[0].action == "signin"
+    apply_live(mut s, Live { account: "Listener" })
+    assert s.panel.is_empty() && s.connected && !s.connecting
+    transport(mut s, "signout", "")
+    assert s.pending.len() == 1 && s.pending[0].action == "signout"
+}
+
+test "the account guide and library stay distinct and never cross profiles with the same name" {
+    let s = demo()
+    let data = parse_live(r#"{
+        "account": "Signed in", "avatar": "https://yt3.example/avatar-a", "handle": "@first",
+        "moods": ["Workout", "", "Focus"],
+        "playlists": [
+            {"kind":"playlist","title":"Liked Music","url":"https://music.youtube.com/playlist?list=LM","pinned":true},
+            {"kind":"playlist","title":"Mix","url":"https://music.youtube.com/playlist?list=MIX"},
+            {"kind":"playlist","title":"Invalid","url":"https://example.org/playlist?list=1"}
+        ]
+    }"#) ?? Live {}
+    apply_live(mut s, move data)
+    assert s.live.moods.len() == 2 && s.live.moods[0] == "Workout"
+    assert s.live.playlists.len() == 2 && s.library.len() == 2 && s.library[0].pinned
+    let album = Item { kind: "album", title: "Record", url: "https://music.youtube.com/browse/MPREalbum" }
+    let mix = s.live.playlists[1].clone()
+    apply_live(mut s, Live { account: "Signed in", view: "library", library: [album, mix] })
+    assert s.live.playlists.len() == 2 && s.live.playlists[0].pinned
+    assert s.library.len() == 3 && s.library[0].kind == .Albums
+    assert s.live.handle == "@first" && s.live.avatar == "https://yt3.example/avatar-a"
+    s.search_history = ["account history"]
+    s.panel = "account"
+    apply_live(mut s, Live { account: "Listener", avatar: "https://yt3.example/avatar-a" })
+    assert s.panel == "account" && s.library.len() == 3 && s.live.account == "Listener"
+    apply_live(mut s, Live { account: "Signed in", avatar: "https://yt3.example/avatar-a" })
+    assert s.live.account == "Listener" && s.search_history.len() == 1
+    apply_live(mut s, Live { account: "Signed in", avatar: "https://yt3.example/avatar-b" })
+    assert s.live.handle.is_empty() && s.search_history.is_empty()
+    assert s.live.playlists.is_empty() && s.library.is_empty() && s.shelves.is_empty()
+}
+
+test "the signed-in sidebar can scroll and collapse in a split window" {
+    let s = demo()
+    let playlists = [Item { kind: "playlist", title: "Mix $i", url: "https://music.youtube.com/playlist?list=P$i" } for i in 0u64..16]
+    apply_live(mut s, Live { account: "Listener", playlists: move playlists })
+    let scene = ui.Scene.open<Msg>(256, 937.0, 720.0)
+    defer scene.close()
+    let window = ui.key("root").child("window")
+    let items = window.child("up").child("side").child("nav").child("items")
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    assert scene.rect_of(items) is .Some(r) && r.w > 150.0
+    step(mut scene, mut s, .Wheel { x: 100.0, y: 460.0, dy: 200.0 })
+    assert scene.scroll_of(items) > 0.0
+    step(mut scene, mut s, .Activate { id: window.child("top").child("menu") })
+    assert scene.rect_of(items) is .None
 }

@@ -44,19 +44,25 @@ fn cover(mut v: ui.View<Msg>, s: State, name: str, size: f32, radius: f32) {
             let wash = ui.Gradient { from: ink(BRIGHT), to: ink(0x4a0612), vertical: true }
             v.rect("wash", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(wash) }) })
             icon(mut v, s, name, size, size * 0.42)
-        } else if !s.images.contains(name) {
-            let wash = ui.Gradient { from: ink(0x58222b), to: ink(0x281a21), vertical: true }
-            v.rect("wash", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(wash) }) })
-            icon(mut v, s, "wave", size, size * 0.34)
+        } else if name == "folder" {
+            icon(mut v, s, name, size, size * 0.55)
         } else {
-            icon(mut v, s, name, size, if name == "folder" { size * 0.55 } else { size })
+            let art = show_cover(s, name, size)
+            if art.is_none() {
+                v.rect("empty", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x212121)) }) })
+                if !name.starts_with("https://") { icon(mut v, s, "wave", size, size * 0.34) }
+            } else {
+                v.image("i", ui.Size { w: size, h: size }, art)
+                v.decorative()
+            }
         }
     }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
+    s.frame.set(s.frame.get() + 1)
     let w = v.width()
-    let side: f32 = if w < 640.0 { if s.collapsed { 72.0 } else { 0.0 } } else if s.collapsed || w < 1040.0 { 72.0 } else { 240.0 }
+    let side: f32 = if w < 640.0 { if s.collapsed { 72.0 } else { 0.0 } } else if s.collapsed { 72.0 } else { 240.0 }
     v.stack("root", ui.Box { h: .Fill }) { v =>
         v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
             v.key(.Escape, ui.Mods {}, .Home)

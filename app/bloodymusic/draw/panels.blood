@@ -7,7 +7,7 @@ fn panel(mut v: ui.View<Msg>, s: State, width: f32) {
             line(mut v, "title", if account { "Account" } else { "More options" }, .Fill, type_of(28.0, HALF, TEXT))
             v.describe_heading()
             icon(mut v, s, "close", 40.0, 22.0)
-            v.on_click(.Panel(s.panel.clone()))
+            v.on_click(.Panel(""))
             v.describe(0, "Close")
         }
         if !s.error.is_empty() {
@@ -18,7 +18,6 @@ fn panel(mut v: ui.View<Msg>, s: State, width: f32) {
         } else {
             panel_button(mut v, "account", if s.live.account.is_empty() { "Sign in" } else { "Account" }, true, .Panel("account"))
             panel_button(mut v, "history", "History", false, .Command("open", "https://music.youtube.com/history"))
-            panel_button(mut v, "show", "Open YouTube Music", false, .Command("show", ""))
             if s.connected {
                 panel_button(mut v, "back", "Back", false, .Command("back", ""))
                 panel_button(mut v, "forward", "Forward", false, .Command("forward", ""))
@@ -41,56 +40,36 @@ priv fn panel_button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, m
 }
 
 priv fn account_panel(mut v: ui.View<Msg>, s: State, width: f32) {
-    let guest = s.live.account.is_empty()
-    let pad: f32 = if width < 380.0 { 14.0 } else { 24.0 }
-    let style = v.style(ui.Style { radius: 14.0, bg: .Some(ink(0x141414)), border_w: 1.0, border: .Some(ink(0x333333)) })
-    v.col("music", ui.Box { max_w: 620.0, pad: ui.Insets.all(pad), gap: 18.0, style }) { v =>
-        v.row("service", ui.Box { align: .Center, gap: 12.0 }) { v =>
-            icon(mut v, s, "music", 32.0, 28.0)
-            v.col("identity", ui.Box { gap: 2.0 }) { v =>
-                line(mut v, "service", "YouTube Music", .Fill, type_of(20.0, HALF, TEXT))
-                if s.connected {
-                    let name = if guest { "Guest" } else { s.live.account }
-                    v.text_box("name", name, .Fill, .Hug, v.style(card_type(name, 15.0, MEDIUM, DIM)))
+    let account = s.live.account.trim()
+    let handle = s.live.handle.trim()
+    let signed = s.connected && !account.is_empty()
+    let login = s.connecting && s.live.session == "login"
+    let title = if signed && account != "Signed in" { account.clone() }
+        else if signed && !handle.is_empty() { handle.clone() }
+        else { "YouTube Music" }
+    let note = if signed { if handle == title { "" } else { handle.clone() } }
+        else if login { "Finish signing in to Google in your browser. This window updates by itself." }
+        else if s.connecting { "Loading your music…" }
+        else if s.live.session == "expired" { "Your sign-in has expired. Sign in again to see your library." }
+        else if s.connected { "You are listening as a guest." }
+        else { "" }
+    let pad: f32 = if width < 380.0 { 16.0 } else { 24.0 }
+    let style = v.style(ui.Style {
+        radius: 14.0, bg: .Some(ink(0x141414)), border_w: 1.0, border: .Some(ink(0x333333))
+    })
+    v.col("music", ui.Box { max_w: 560.0, pad: ui.Insets.all(pad), gap: 20.0, style }) { v =>
+        v.row("service", ui.Box { align: .Center, gap: 14.0 }) { v =>
+            if signed { account_avatar(mut v, s, 48.0) } else { icon(mut v, s, "music", 36.0, 34.0) }
+            v.col("identity", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                line(mut v, "name", title, .Fill, card_type(title, 20.0, HALF, TEXT))
+                if !note.is_empty() {
+                    v.text_box("note", note, .Fill, .Hug, v.style(card_type(note, 15.0, REGULAR, DIM)))
                 }
             }
         }
-        if !s.connected {
-            v.text_box("confirm", "Approve the connection in the YouTube Music tab. If you’re already signed in, Bloody Music will use that account.", .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
-            v.col("setup", ui.Box { gap: 12.0 }) { v =>
-                setup_step(mut v, "1", "No prompt in your browser?", "In Manage Extensions, enable Developer mode and choose Load unpacked. Select the extension folder below.")
-                panel_button(mut v, "folder", "Open extension folder", false, .Command("folder", ""))
-                setup_step(mut v, "2", "Connect your browser", "Choose Try again and approve the new tab. Keep it open for music and library access.")
-            }
-            v.row("actions", ui.Box { gap: 8.0 }) { v =>
-                panel_button(mut v, "connect", if s.connecting { "Try again" } else { "Connect" }, true, .Connect)
-                if s.connecting { panel_button(mut v, "cancel", "Cancel", false, .Disconnect) }
-            }
-        } else {
-            if guest {
-                v.text_box("hint", "Sign in on the YouTube Music tab, then return here. We’ll detect your account automatically.", .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
-                v.row("actions", ui.Box { gap: 8.0 }) { v =>
-                    panel_button(mut v, "signin", "Sign in", true, .Command("signin", ""))
-                    panel_button(mut v, "check", "Check sign-in", false, .Command("refresh", ""))
-                }
-            }
-            v.row("pairing", ui.Box { gap: 8.0 }) { v =>
-                if !guest { panel_button(mut v, "refresh", "Refresh", true, .Command("refresh", "")) }
-                panel_button(mut v, "disconnect", "Disconnect", false, .Disconnect)
-            }
-        }
-    }
-}
-
-priv fn setup_step(mut v: ui.View<Msg>, number: str, title: str, text: str) {
-    v.row(number, ui.Box { gap: 12.0 }) { v =>
-        let badge = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x303030)) })
-        v.col("badge", ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center, style: badge }) { v =>
-            v.text("number", number, v.style(type_of(14.0, HALF, TEXT)))
-        }
-        v.col("step", ui.Box { gap: 4.0, pad: ui.Insets { top: 3.0 } }) { v =>
-            v.text_box("title", title, .Fill, .Hug, v.style(type_of(16.0, HALF, TEXT)))
-            v.text_box("body", text, .Fill, .Hug, v.style(type_of(15.0, REGULAR, DIM)))
-        }
+        if login { panel_button(mut v, "cancel", "Cancel", false, .Disconnect) }
+        else if signed { panel_button(mut v, "signout", "Sign out", false, .Command("signout", "")) }
+        else if s.connected { panel_button(mut v, "signin", "Sign in", true, .Command("signin", "")) }
+        else if !s.connecting { panel_button(mut v, "connect", "Sign in", true, .Connect) }
     }
 }

@@ -2,35 +2,42 @@
 
 A native YouTube Music desktop client built with [Blood](https://blood-lang.org/) for Windows, Linux and macOS on Apple silicon and Intel.
 
-Bloody Music uses a YouTube Music tab in your existing browser profile. The Blood window shows search suggestions, your playlists, albums, and queue. Playback stays in the YouTube Music tab. The app starts with sample artwork and titles until you connect.
+Sign in with Google once in your browser. After that, your library, Home feed, search and playlists load in the app and music plays inside it. The browser closes and stays closed. You can also search and play as a guest.
 
 ## Get the app
 
 Download the artifact for your platform from a successful [Desktop build](https://github.com/vkpdeveloper/bloodymusic/actions/workflows/desktop.yml). Extract the downloaded archive and the package inside it.
 
-- **Windows x64** runs `Bloody Music.exe`.
-- **Linux x64** runs `./"Bloody Music"` inside the extracted folder. A Vulkan driver and `xdg-open` are required.
+- **Windows x64** runs `Bloody Music.exe`. To play music, put `libmpv-2.dll` from [mpv](https://mpv.io/installation/) next to it.
+- **Linux x64** runs `./"Bloody Music"` inside the extracted folder. A Vulkan driver, `xdg-open` and libmpv (`libmpv2` on Ubuntu and Debian) are required.
 - **macOS 15 or later** runs `Bloody Music.app` on Apple silicon and Intel.
 
 These are development builds. The Mac app uses an ad hoc signature and is not notarized. The Windows executable is unsigned.
 
-## Connect your existing session
+## Sign in
 
-1. Select **Sign in** in Bloody Music. The app opens YouTube Music in your default browser.
-2. The first time, use **Open extension folder** in Bloody Music. In a compatible Chromium browser open **Manage Extensions**, turn on **Developer mode** and use **Load unpacked** to select that folder. In Bloody Music select **Try again**.
-3. Approve the connection only when you just initiated it from the app. Keep the tab open. If you already use YouTube Music in this browser profile, the tab uses that session. Otherwise sign in or create an account directly with Google.
+You need Google Chrome, Microsoft Edge, Brave or Chromium for this step. Listening as a guest needs no browser.
 
-Use Ctrl+L (Command+L on Mac) for search. Select a suggestion, press Enter to submit or paste a YouTube Music link. Right-click a song or use its three-dot button for playback and queue actions. Open the queue with Ctrl+J (Command+J on Mac). **Account** lets you disconnect without signing out of Google.
+1. Choose **Sign in** in Bloody Music. A browser window opens with its own profile, separate from the one you normally use.
+2. Sign in to YouTube Music with your Google account. The window closes by itself and your music appears in the app.
 
-### Access and limits
+Your login is saved on this device, so the next launch goes straight to your music. If Google ends the session, the app asks you to sign in again. **Account** → **Sign out** deletes the saved login and the browser profile from this device.
 
-The extension is limited to YouTube Music and the local desktop connection. It shares visible titles, artwork, account label, library entries, suggestions and player state with the app. It does not read cookies or passwords. The local connection uses a fresh random token each session. Reconnect after closing the app or the tab.
+Use Ctrl+L (Command+L on Mac) to search. Choose a suggestion, press Enter or paste a YouTube Music link. Right-click a song or open its three-dot menu for queue actions. Ctrl+J (Command+J on Mac) opens the queue. Lyrics and related tracks depend on availability for the selected song.
 
-This unofficial client depends on the controls and content loaded in that tab. Queue actions need matching menu entries, some of which use English labels. YouTube Music can change its interface or restrict playback. [YouTube's terms](https://www.youtube.com/static?template=terms) restrict automated access. Connecting a browser session does not remove that risk.
+### How it works
+
+Google sign-in happens in an ordinary browser window that nothing controls. When it closes, the app opens that profile once more without a window, reads its YouTube cookies and closes it. It never sees your password. The cookies are saved in your user data folder. On macOS they are encrypted with a key in your Keychain. On Windows and Linux they are a plain file in your user account, so treat that account as you would a signed-in browser.
+
+A small Node.js helper runs next to the app. It asks YouTube Music for your pages with the same web endpoints that music.youtube.com uses, and keeps recent pages in memory. The app and the helper talk only on this device, with a new random key for each launch.
+
+To play a song, the helper looks up its audio stream as a guest, without your account, and passes it to the app's player. Songs you play here don't appear in your YouTube Music history. Songs with an age limit and songs that need a Premium account can't be played. Audio stays in memory and isn't saved to disk.
+
+This is an unofficial client. It depends on endpoints that YouTube doesn't document and can break when they change. [YouTube's terms](https://www.youtube.com/static?template=terms) restrict automated access and playback outside YouTube's own players, so using it is at your own risk.
 
 ## Build from source
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and follow the instructions for your platform below. Run commands from the repository root so the app can find its fonts and covers.
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [Node.js 24.24](https://nodejs.org/) or later. Packaged builds include the Node runtime. Run commands from the repository root so the app can find its fonts and covers.
 
 ### Windows x64
 
@@ -67,7 +74,7 @@ Install the development packages, a Vulkan driver and fonts. On Ubuntu 24.04, ru
 ```sh
 sudo apt install clang-19 lld-19 libwayland-dev libxcb1-dev libxcb-randr0-dev \
   libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-  mesa-vulkan-drivers fonts-noto-cjk unzip xdg-utils
+  mesa-vulkan-drivers fonts-noto-cjk libmpv2 unzip xdg-utils
 ```
 
 Download [wgpu-linux-x86_64-release.zip](https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip). The setup script verifies the archive and installs the renderer and compiler wrapper under `~/.local/share/bloodymusic`.
@@ -87,7 +94,7 @@ On Linux and macOS, source `env.sh` in each new shell first.
 blood check
 blood lint
 blood test app/bloodymusic
-node --test extension/tests/*.test.js
+node --test service/*.test.mjs
 ```
 
 To render the Home screen without opening a window, pass an output path, width, height and optional vertical scroll distance.
@@ -98,4 +105,4 @@ blood run bloodymusic.shots.main -- /tmp/bloodymusic.png 1280 820
 
 ## Credits
 
-[YouTube Music GPUI](https://github.com/AksharP5/yt-music-gpui) is a reference for YouTube Music features. See [NOTICE](NOTICE) for attribution and licenses.
+[YouTube Music GPUI](https://github.com/AksharP5/yt-music-gpui) is where the stream lookup and request signing come from. See [NOTICE](NOTICE) for attribution and licenses.

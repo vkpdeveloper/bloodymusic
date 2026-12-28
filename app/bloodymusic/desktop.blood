@@ -1,59 +1,43 @@
 namespace bloodymusic
 
 extern service Desktop {
+    fn warm_player() -> u64 = "bm_player_warm"
+    fn play(url: [u8], start_ms: u64) -> u64 = "bm_play"
+    fn control(action: u64, value: u64) -> u64 = "bm_control"
+    fn poll_player(mut out: [u8]) -> u64 = "bm_player_poll"
     fn prepare() = "bm_prepare"
-    fn website(action: [u8], value: [u8]) -> u64 = "bm_website"
-    fn folder() -> u64 = "bm_folder"
+    fn website(value: [u8]) -> u64 = "bm_website"
     fn start(mut out: [u8]) -> u64 = "bm_start"
-    fn browse(pair: [u8]) -> u64 = "bm_browse"
+    fn service(pair: [u8], mode: u64) -> u64 = "bm_service"
     fn read(mut out: [u8]) -> u64 = "bm_read"
     fn send(json: [u8]) -> u64 = "bm_send"
     fn stop() = "bm_stop"
 }
 
 struct Session {
+    player: Player = Player {}
     seen: u64 = 0
-    artwork: Vec<str> = []
+    // Poll quickly until this time, while an answer is likely to arrive.
+    busy_until: u64 = 0
+    last: Vec<u8> = []
 }
 
-priv fn remove_art(mut sh: ui.Window, mut s: State, key: str) needs { ui.WindowHost } {
-    if s.images.remove(key) is .Some(id) { sh.release_image(id) }
-}
-
-priv fn clear_art(mut sh: ui.Window, mut s: State, mut session: Session) needs { ui.WindowHost } {
-    for key in session.artwork { remove_art(mut sh, mut s, key) }
-    session.artwork.clear()
-}
-
-fn receive_art(mut sh: ui.Window, mut s: State, mut session: Session, key: str, data: str) needs { ui.WindowHost } {
-    if !key.starts_with("https://") || data.is_empty() || s.images.contains(key) { return }
-    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? return
-    let img = image.decode(bytes, image.Caps { max_pixels: 256 * 256 }) ?? return
-    if session.artwork.len() >= 128 {
-        let old = session.artwork.remove(0) ?? return
-        remove_art(mut sh, mut s, old)
-    }
-    let id = sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
-    if !id.is_none() {
-        let _ = s.images.insert(key.clone(), id)
-        session.artwork.push(key.clone())
-    }
-}
-
-priv fn connect(mut s: State) needs { Desktop } {
+priv fn connect(mut s: State, resume: bool) needs { Desktop } {
     Desktop.stop()
     s.error = ""
     s.connecting = false
-    s.panel = "account"
+    if !resume { s.panel = "account" }
     let pair: [u8; 80] = [0; 80]
     let n = Desktop.start(mut pair)
     if n < 66 || n > 70 {
         s.error = "Could not start the local connection. Try again."
         return
     }
-    if Desktop.browse(pair[0..n]) == 0 {
+    // Resume the saved account, browse as a guest, or open a browser to sign in.
+    let mode: u64 = if resume { 0 } else if s.after_connect is .Some(c) && c.action != "library" { 2 } else { 1 }
+    if Desktop.service(pair[0..n], mode) == 0 {
         Desktop.stop()
-        s.error = "Could not open your default browser."
+        s.error = "Could not start the music service. Reinstall Bloody Music and try again."
         return
     }
     s.connecting = true
@@ -61,7 +45,9 @@ priv fn connect(mut s: State) needs { Desktop } {
 
 priv fn disconnect(mut sh: ui.Window, mut s: State, mut session: Session) needs { Desktop, ui.WindowHost } {
     Desktop.stop()
-    clear_art(mut sh, mut s, mut session)
+    close_player(mut session.player)
+    session.last.clear()
+    clear_covers(mut sh, mut s)
     let sample = demo()
     sample.images = std.mem.take(mut s.images)
     sample.collapsed = s.collapsed
@@ -72,8 +58,13 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
     let changed = !s.pending.is_empty()
     let now = std.sys.Clock.now()
     if changed {
+        session.busy_until = now + 2_000_000_000
         let commands = std.mem.take(mut s.pending)
         for command in commands {
+            if player_command(mut session.player, command) {
+                show_player(session.player, mut s.live)
+                continue
+            }
             match command.action {
                 "copy" => {
                     if music_url(command.value) && !ui.engine.host_clipboard_write(sh.host_handle(), command.value) {
@@ -81,15 +72,13 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
                     }
                 }
                 "website" => {
-                    if Desktop.website(std.bytes.of_str("open"), std.bytes.of_str(command.value)) == 0 {
+                    if Desktop.website(std.bytes.of_str(command.value)) == 0 {
                         s.error = "Could not open YouTube Music."
                     }
                 }
-                "folder" => {
-                    if Desktop.folder() == 0 { s.error = "Could not open the extension folder." }
-                }
                 "connect" => {
-                    connect(mut s)
+                    connect(mut s, false)
+                    session.last.clear()
                     session.seen = now
                 }
                 "disconnect" => {
@@ -97,50 +86,83 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
                     return true
                 }
                 _ => {
+                    // The answer may equal the last one, and still has to replace what the click showed.
+                    session.last.clear()
                     if Desktop.send(std.json.encode(command)) == 0 {
-                        s.error = "Could not send the command. Reconnect YouTube Music."
+                        s.error = "Could not reach the music service. Try again."
                     }
                 }
             }
         }
     }
     if !s.connected && !s.connecting { return changed }
+    if poll_player(mut session.player, mut s, mut buffer) { changed = true }
     let count = Desktop.read(mut buffer)
     if count > 0 && count <= buffer.len {
+        session.seen = now
+        session.busy_until = now + 2_000_000_000
+        if buffer[0..count] == session.last.view_of() { return changed }
+        session.last = Vec.zeroed_u8(count)
+        session.last.copy_from_slice(0, buffer, 0, count)
         if parse_live(buffer[0..count]) is .Some(data) {
-            if s.live.account != data.account { clear_art(mut sh, mut s, mut session) }
-            receive_art(mut sh, mut s, mut session, data.artKey, data.artData)
-            data.artData = ""
-            if s.panel == "account" && !data.account.is_empty() && s.live.account != data.account {
-                s.panel = ""
+            if data.session == "idle" {
+                Desktop.stop()
+                s.connecting = false
+                if s.panel == "account" || s.after_connect is .Some(_) { request(mut s, "connect") }
+                return true
             }
-            session.seen = now
+            if data.session == "closed" || data.session == "signedout" {
+                disconnect(mut sh, mut s, mut session)
+                s.panel = "account"
+                s.error = data.error.clone()
+                return true
+            }
+            if data.session == "login" || data.session == "waiting" {
+                s.live.session = data.session.clone()
+                if s.live.account.is_empty() && s.panel == "account" {
+                    s.connecting = true
+                    s.connected = false
+                }
+                s.error = data.error.clone()
+                return true
+            }
+            if account_changed(s.live, data) {
+                clear_covers(mut sh, mut s)
+                if !s.live.account.is_empty() { close_player(mut session.player) }
+            }
+            player_update(mut session.player, mut data)
+            run_player(mut session.player)
+            let track_change = data.videoId != s.live.videoId && !data.videoId.is_empty()
+            for art in data.artwork { receive_cover(mut sh, mut s, art.key, art.data) }
+            data.artwork.clear()
             apply_live(mut s, move data)
+            if track_change && (s.panel == "lyrics" || s.panel == "related") {
+                let tab = s.panel.clone()
+                request(mut s, tab)
+                s.live.extrasLoading = true
+            }
             if std.mem.take(mut s.after_connect) is .Some(intent) {
                 s.panel = ""
                 request(mut s, intent.action, intent.value)
             }
         } else {
-            s.error = "The extension sent an unreadable update."
+            s.error = "Could not read the answer from YouTube Music."
         }
         return true
     }
-    // A tab can be away from the music page for several minutes during Google sign-in.
-    if now > session.seen + 300_000_000_000 {
+    if now > session.seen + 25_000_000_000 {
+        // The helper died or hung. The saved session lets a new one carry on.
         disconnect(mut sh, mut s, mut session)
-        s.panel = "account"
-        s.error = "The connection expired. Connect the tab again."
-        return true
-    }
-    if s.connected && now > session.seen + 15_000_000_000 && s.error.is_empty() {
-        s.error = "Waiting for the YouTube Music tab."
+        connect(mut s, true)
+        session.seen = now
         return true
     }
     changed
 }
 
 fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State) needs { ui.WindowHost, Desktop, std.sys.Clock } {
-    let session = Session {}
+    let session = Session { seen: std.sys.Clock.now() }
+    connect(mut s, true)
     defer Desktop.stop()
     let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let storage = std.buf.filled<u8>(524288, 0)
@@ -152,7 +174,11 @@ fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State) needs {
         if !(kind is .Idle) || sh.has_pending_submit() {
             let _ = sh.present(mut scene, kind, active)
         }
+        let loaded = load_drawn_covers(mut sh, mut s)
+        let dirty = follow_scroll(mut s, scene) || !(loaded is .Nothing)
+        if dirty { scene.invalidate() }
+        let wait: u64 = if dirty { 0 } else if active { 16 } else if std.sys.Clock.now() < session.busy_until { 8 } else if s.connected || s.connecting { 50 } else { 100 }
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
-        if !sh.poll_inputs_with(if active { 16 } else { 100 }, mut into, mut scene, mut s, ui.OutlineText {}, draw, on) { break }
+        if !sh.poll_inputs_with(wait, mut into, mut scene, mut s, ui.OutlineText {}, draw, on) { break }
     }
 }

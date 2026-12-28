@@ -53,7 +53,7 @@ test "the player stays visible while Home scrolls in a narrow window" {
     assert scene.rect_of(bar) == before
 }
 
-test "sign in connects the existing browser session without a manual code" {
+test "one click on Sign in starts the sign-in" {
     let s = demo()
     let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
     defer scene.close()
@@ -63,7 +63,7 @@ test "sign in connects the existing browser session without a manual code" {
     assert s.panel == "account" && !s.connecting
 }
 
-test "connected search submits once and play sends a browser command" {
+test "connected search submits once and play sends a command" {
     let s = demo()
     apply_live(mut s, Live { account: "Listener", view: "home", title: "Radio" })
     let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
@@ -78,4 +78,83 @@ test "connected search submits once and play sends a browser command" {
     step(mut scene, mut s, .Activate { id: button })
     assert s.pending.len() == 2 && s.pending[1].action == "toggle"
     assert std.json.encode(s.pending[1]).contains(r#""value":"""#)
+}
+
+test "the account panel offers only what each state needs" {
+    let actions = ["connect", "signin", "cancel", "signout"]
+    let states: Vec<(str, bool, bool, str, str)> = [
+        ("", false, false, "", "connect"), ("login", true, false, "", "cancel"), ("waiting", true, false, "", ""),
+        ("expired", false, true, "", "signin"), ("", false, true, "", "signin"), ("", false, true, "Listener", "signout")
+    ]
+    for (session, connecting, connected, account, expected) in states {
+        for width in [390.0f32, 1280.0] {
+            let s = demo()
+            s.panel = "account"
+            s.connecting = connecting
+            s.connected = connected
+            s.live.session = session.clone()
+            s.live.account = account.clone()
+            let scene = ui.Scene.open<Msg>(256, width, 844.0)
+            defer scene.close()
+            step(mut scene, mut s, .Tick { now_ns: 1 })
+            let card = ui.key("root").child("window").child("up").child("main").child("body").child("account/")
+                .child("content").child("account").child("music")
+            assert scene.rect_of(card) is .Some(_)
+            for action in actions {
+                assert (scene.rect_of(card.child(action)) is .Some(_)) == (action == expected)
+            }
+        }
+    }
+}
+
+test "a click shows the new page at once and ignores the page it left" {
+    let s = demo()
+    let song = Item { title: "Song", url: "https://music.youtube.com/watch?v=aaaaaaaaaaa" }
+    let home: Vec<LiveShelf> = [LiveShelf { name: "Quick picks", cards: [song.clone()] }]
+    apply_live(mut s, Live { account: "Listener", page: 4, heading: "Home", shelves: home.clone() })
+    let _ = on(mut s, .Panel("explore"), ui.Cmds.new<Msg>())
+    assert s.live.view == "explore" && s.shelves.is_empty() && s.live.loading
+    apply_live(mut s, Live { account: "Listener", page: 4, heading: "Home", shelves: home.clone() })
+    assert s.live.view == "explore" && s.shelves.is_empty()
+    let album = Card { name: "Record", cover: "https://i.example/a", url: "https://music.youtube.com/browse/MPREabc", kind: .Albums }
+    let _ = on(mut s, .Open(album), ui.Cmds.new<Msg>())
+    assert s.live.view == "album" && s.live.heading == "Record" && s.page_cover == "https://i.example/a"
+    apply_live(mut s, Live { account: "Listener", page: 5, view: "explore", shelves: home.clone() })
+    assert s.live.view == "album" && s.shelves.is_empty()
+    apply_live(mut s, Live { account: "Listener", page: 6, view: "album", loading: true })
+    assert s.live.heading == "Record" && !s.page_cover.is_empty()
+    apply_live(mut s, Live { account: "Listener", page: 6, view: "album", heading: "Record", shelves: home.clone() })
+    assert s.shelves.len() == 1 && !s.live.loading && !s.page_cover.is_empty()
+    // A track plays without leaving the page. A refused page brings the error back.
+    let _ = on(mut s, .Open(live_card(song, "")), ui.Cmds.new<Msg>())
+    assert s.live.view == "album" && s.shelves.len() == 1
+    let _ = on(mut s, .Panel("explore"), ui.Cmds.new<Msg>())
+    apply_live(mut s, Live { account: "Listener", page: 6, view: "album", error: "Try again.", shelves: home })
+    assert s.live.view == "album" && s.error == "Try again." && s.shelves.len() == 1
+}
+
+test "Home asks for more shelves once, near the end" {
+    let s = demo()
+    let card = Item { title: "Mix", kind: "playlist", url: "https://music.youtube.com/playlist?list=A" }
+    let shelves: Vec<LiveShelf> = [LiveShelf { name: "Shelf $i", cards: [card.clone()] } for i in 0u64..8]
+    apply_live(mut s, Live { account: "Listener", page: 1, heading: "Home", more: true, shelves: shelves.clone() })
+    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
+    defer scene.close()
+    step(mut scene, mut s, .Tick { now_ns: 1 })
+    let _ = follow_scroll(mut s, scene)
+    assert s.pending.is_empty() && s.near_first == 0 && s.near_last < 7
+    for i in 0u64..6 {
+        step(mut scene, mut s, .Wheel { x: 800.0, y: 400.0, dy: 900.0 })
+        scene.invalidate()
+        step(mut scene, mut s, .Tick { now_ns: 2_000_000_000 + i * 1_000_000_000 })
+        let _ = follow_scroll(mut s, scene)
+    }
+    assert s.pending.len() == 1 && s.pending[0].action == "more" && s.near_last == 7 && s.near_first > 0
+    s.pending.clear()
+    for i in 8u64..12 { shelves.push(LiveShelf { name: "Shelf $i", cards: [card.clone()] }) }
+    apply_live(mut s, Live { account: "Listener", page: 1, heading: "Home", more: true, shelves })
+    scene.invalidate()
+    step(mut scene, mut s, .Tick { now_ns: 9_000_000_000 })
+    let _ = follow_scroll(mut s, scene)
+    assert s.pending.is_empty() && s.near_last < 11
 }

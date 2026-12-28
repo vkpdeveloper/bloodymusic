@@ -86,7 +86,7 @@ static bool retry_io(void) {
 }
 #endif
 
-enum { MAX_BODY = 512 * 1024, MAX_HEADERS = 16 * 1024, QUEUE_SIZE = 16 };
+enum { MAX_BODY = 512 * 1024, MAX_HEADERS = 16 * 1024, QUEUE_SIZE = 16, HOLD_MS = 1000 };
 
 typedef struct {
     size_t len;
@@ -196,28 +196,16 @@ static bool write_all(Socket fd, const char *data, int len, uint64_t deadline) {
     return len == 0;
 }
 
-static void reply(Socket fd, const char *status, const Message *command) {
+static void reply(Socket fd, const char *status, const Message *command, bool unread) {
     const char *body = command ? command->bytes : "{\"action\":\"\",\"value\":\"\"}";
     if (status[0] != '2') body = "{}";
     int len = command ? (int)command->len : (int)strlen(body);
     char headers[256];
     int n = snprintf(headers, sizeof(headers),
         "HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
-        "Cache-Control: no-store\r\nConnection: close\r\n\r\n", status, len);
+        "Cache-Control: no-store\r\nX-Unread: %d\r\nConnection: close\r\n\r\n", status, len, unread);
     uint64_t deadline = now_ms() + 1000;
     if (write_all(fd, headers, n, deadline)) write_all(fd, body, len, deadline);
-}
-
-// Some extension requests omit Origin. When present it must describe an extension.
-static bool extension_origin(const char *s) {
-    const char *prefixes[] = {"chrome-extension://", "moz-extension://", "safari-web-extension://"};
-    for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
-        size_t n = strlen(prefixes[i]);
-        if (strncmp(s, prefixes[i], n) != 0) continue;
-        s += n;
-        return *s && !s[strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")];
-    }
-    return false;
 }
 
 static const char *parse_headers(char *s, size_t *length) {
@@ -226,7 +214,7 @@ static const char *parse_headers(char *s, size_t *length) {
     const char line[] = "POST /sync HTTP/1.1\r\n";
     if (strncmp(s, line, sizeof(line) - 1) != 0) return bad;
     s += sizeof(line) - 1;
-    bool have_host = false, have_auth = false, have_length = false, have_origin = false;
+    bool have_host = false, have_auth = false, have_length = false;
     while (*s) {
         char *end = strstr(s, "\r\n");
         if (!end) return bad;
@@ -249,8 +237,7 @@ static const char *parse_headers(char *s, size_t *length) {
             if (have_auth || !authorized(value)) return denied;
             have_auth = true;
         } else if (header_cmp(s, "Origin") == 0) {
-            if (have_origin || !extension_origin(value)) return denied;
-            have_origin = true;
+            return denied; // Only the local helper makes requests, never a web page.
         } else if (header_cmp(s, "Content-Length") == 0) {
             if (have_length || !*value) return bad;
             have_length = true;
@@ -383,6 +370,30 @@ static bool valid_json(const Message *m) {
     return end && !*json_space(end);
 }
 
+// A poll waits here until there is something to say: a command, the app reading the last
+// frame, shutdown, or another client. A frame is answered at once.
+static Message *next_command(bool polling, bool *unread) {
+    uint64_t deadline = now_ms() + HOLD_MS;
+    struct pollfd p = {listener, POLLRDNORM, 0};
+    bool was_unread = false;
+    for (bool first = true;; first = false) {
+        Message *command = NULL;
+        lock(&mailbox);
+        bool on = running;
+        if (polling) *unread = latest != NULL;
+        if (count) {
+            command = commands[head];
+            commands[head] = NULL;
+            head = (head + 1) % QUEUE_SIZE;
+            --count;
+        }
+        unlock(&mailbox);
+        if (first) was_unread = *unread;
+        if (command || !polling || !on || (was_unread && !*unread) || now_ms() >= deadline ||
+            poll_socket(&p, 1, 10) != 0) return command;
+    }
+}
+
 static void sync_client(Socket fd) {
     char buf[MAX_HEADERS];
     Message *body = NULL;
@@ -391,21 +402,20 @@ static void sync_client(Socket fd) {
     if (!error && !valid_json(body)) error = "400 Bad Request";
     if (error) {
         discard(body);
-        reply(fd, error, NULL);
+        reply(fd, error, NULL, false);
         return;
     }
 
-    Message *command = NULL;
-    lock(&mailbox);
-    if (count) {
-        command = commands[head];
-        commands[head] = NULL;
-        head = (head + 1) % QUEUE_SIZE;
-        --count;
-    }
-    unlock(&mailbox);
-    reply(fd, "200 OK", command);
+    // An empty object only polls for commands. Keep the last unread frame.
+    bool polling = body->len == 2 && !memcmp(body->bytes, "{}", 2);
+    bool unread = true;
+    Message *command = next_command(polling, &unread);
+    reply(fd, "200 OK", command, unread);
     discard(command);
+    if (polling) {
+        discard(body);
+        return;
+    }
 
     // A consumer can disconnect as soon as it sees this update. Finish the reply first.
     lock(&mailbox);

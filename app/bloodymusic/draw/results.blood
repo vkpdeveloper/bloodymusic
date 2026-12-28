@@ -25,7 +25,7 @@ fn search_results(mut v: ui.View<Msg>, s: State, width: f32) {
             (std.text.lower(c.name).contains(q) || std.text.lower(c.note).contains(q))]
     }
     if cards.is_empty() {
-        if s.error.is_empty() {
+        if s.error.is_empty() && !s.live.loading {
             let message = if s.connected { "No results" } else { "No matches in your library" }
             line(mut v, "none", message, .Fill, type_of(16.0, REGULAR, DIM))
         }
@@ -58,6 +58,7 @@ fn search_results(mut v: ui.View<Msg>, s: State, width: f32) {
         v.spacer("below", .Fill, px(24.0))
         for i in end..cards.len() {
             let hover = v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink(0x1d1d1d)) })
+            hide_far(s, i)
             v.row_ix(i, ui.Box { h: px(80.0), pad: ui.Insets.xy(8.0, 0.0), gap: 16.0, align: .Center, style: hover }) { v =>
                 result_row(mut v, s, cards[i])
             }

@@ -29,12 +29,12 @@ priv fn collection_header(mut v: ui.View<Msg>, s: State, width: f32, size: f32) 
         _ => "Playlist"
     }
     let title = if s.live.heading.is_empty() { label } else { s.live.heading }
-    let art = "placeholder"
+    let art = if s.page_cover.is_empty() { "placeholder" } else { s.page_cover.clone() }
     let metadata = label.clone()
     // The player may be on an unrelated track. Prefer the library's release artwork.
     for c in s.library {
         if c.kind == kind && c.name == s.live.heading {
-            if s.images.contains(c.cover) { art = c.cover.clone() }
+            if has_cover(s, c.cover) { art = c.cover.clone() }
             if !c.note.is_empty() {
                 metadata = if c.note.starts_with(label) { c.note.clone() } else { "$label • ${c.note}" }
             }
@@ -44,7 +44,7 @@ priv fn collection_header(mut v: ui.View<Msg>, s: State, width: f32, size: f32) 
     let first: Option<Card> = .None
     for shelf in s.shelves {
         for c in shelf.cards {
-            if art == "placeholder" && s.images.contains(c.cover) { art = c.cover.clone() }
+            if art == "placeholder" && has_cover(s, c.cover) { art = c.cover.clone() }
             if first is .None && c.kind == .All { first = .Some(c.clone()) }
         }
     }
@@ -70,18 +70,6 @@ priv fn collection_header(mut v: ui.View<Msg>, s: State, width: f32, size: f32) 
                     }
                     v.text("label", "Play", v.style(type_of(15.0, HALF, 0x000000)))
                 }
-                let secondary = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0x292929)), hover_bg: .Some(ink(0x404040)) })
-                v.col("tab", ui.Box { w: px(40.0), h: px(40.0), style: secondary }) { v =>
-                    v.on_click(.Command("show", ""))
-                    let account = s.live.account
-                    v.describe(0, if account.is_empty() { "Open YouTube Music tab" } else { "Open YouTube Music tab ($account)" })
-                    icon(mut v, s, "more", 40.0, 22.0)
-                }
-            } else {
-                v.row("tab", ui.Box { w: .Hug, h: px(40.0), pad: ui.Insets.xy(20.0, 0.0), align: .Center, style: primary }) { v =>
-                    v.on_click(.Command("show", ""))
-                    v.text("label", "Open in YouTube Music", v.style(type_of(14.0, HALF, 0x000000)))
-                }
             }
         }
     }
@@ -99,6 +87,7 @@ priv fn collection_tracks(mut v: ui.View<Msg>, s: State) {
         for i in 0..s.shelves.len() {
             let shelf = s.shelves[i]
             if shelf.cards.is_empty() { continue }
+            hide_far(s, i)
             v.col_ix(i, ui.Box {}) { v =>
                 if !shelf.name.is_empty() && shelf.name != s.live.heading {
                     line(mut v, "heading", shelf.name, .Fill, card_type(shelf.name, 22.0, HALF, 0xffffff))

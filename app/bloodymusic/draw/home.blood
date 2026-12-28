@@ -1,12 +1,63 @@
 namespace bloodymusic
 
+priv fn current_view(s: State) -> str {
+    if !s.panel.is_empty() { s.panel.clone() }
+    else if !s.connected && !s.query.trim().is_empty() { "search" }
+    else { s.live.view.clone() }
+}
+
+// Artwork outside the rows near the window isn't decoded.
+fn hide_far(s: State, row: u64) { s.offscreen.set(row < s.near_first || row > s.near_last) }
+
+priv fn page_key(s: State) -> str {
+    let view = current_view(s)
+    if view == "lyrics" || view == "related" { "$view/${s.live.videoId}" }
+    else if !s.connected && s.panel.is_empty() { "page" }
+    else { "$view/${s.live.heading}" }
+}
+
+/// Track which shelves are close to the visible part of the page, and ask for more near the end.
+fn follow_scroll(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let page = ui.key("root").child("window").child("up").child("main").child("body").child(page_key(s))
+    let .Some(window) = scene.rect_of(page) else { return false }
+    let view = current_view(s)
+    let rows = page.child("content")
+    let count = s.shelves.len()
+    match view {
+        "artist" | "album" | "playlist" | "podcast" => rows = rows.child("collection").child("tracks")
+        "search" => {
+            rows = rows.child("results")
+            count = 0
+            for shelf in s.shelves { count += shelf.cards.len() }
+        }
+        _ => ()
+    }
+    let first = count
+    let last: u64 = 0
+    for i in 0..count {
+        let .Some(row) = scene.rect_of(rows.index(i)) else { continue }
+        if row.y + row.h < window.y - window.h || row.y > window.y + window.h * 2.0 { continue }
+        first = std.num.min(first, i)
+        last = i
+    }
+    if first == count { return false }
+    if s.live.more && (view == "home" || view == "explore") && last + 1 == count && s.more_sent != count {
+        s.more_sent = count
+        request(mut s, "more")
+    }
+    if s.near_first == first && s.near_last == last { return false }
+    s.near_first = first
+    s.near_last = last
+    true
+}
+
 fn home(mut v: ui.View<Msg>, s: State, width: f32) {
     let search = s.panel.is_empty() && (s.live.view == "search" || !s.connected && !s.query.trim().is_empty())
     let inset = if width < 600.0 { 16.0f32 } else { std.f32.min(if search { 90.0 } else { 106.0 }, width * 0.102) }
     let inner = std.f32.min(width - 2.0 * inset, 1480.0)
     let margin = (width - inner) * 0.5
-    let view = if !s.panel.is_empty() { s.panel } else if !s.connected && !s.query.trim().is_empty() { "search" } else { s.live.view }
-    let page = if !s.connected && s.panel.is_empty() { "page" } else { "$view/${s.live.heading}" }
+    let view = current_view(s)
+    let page = page_key(s)
     v.stack("main", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         if view == "home" {
             let tint = ui.Gradient { from: ink(0x070115), to: ink(0x130408) }
@@ -19,7 +70,7 @@ fn home(mut v: ui.View<Msg>, s: State, width: f32) {
                 v.col("content", ui.Box { pad: ui.Insets.xy(margin, if view == "home" { 46.0 } else if search { 6.0 } else { 28.0 }) }) { v =>
                     match view {
                         "account" | "menu" => panel(mut v, s, inner)
-                        "queue" | "now" | "related" | "track" => playing_page(mut v, s, inner)
+                        "queue" | "now" | "lyrics" | "related" | "track" => playing_page(mut v, s, inner, view)
                         "explore" => explore_page(mut v, s, inner)
                         "library" => library_page(mut v, s, inner)
                         "history" | "new_releases" | "charts" | "moods_and_genres" | "podcasts" => destination_page(mut v, s, inner)
@@ -31,9 +82,12 @@ fn home(mut v: ui.View<Msg>, s: State, width: f32) {
             }
         }
     }
+    s.offscreen.set(false)
 }
 
 priv fn home_feed(mut v: ui.View<Msg>, s: State, width: f32) {
+    // A saved account is loading. Don't flash the sample music first.
+    if !s.connected && s.connecting { return }
     moods(mut v, s, width)
     if !s.error.is_empty() {
         line(mut v, "error", s.error, .Fill, type_of(15.0, MEDIUM, DIM))
@@ -41,18 +95,19 @@ priv fn home_feed(mut v: ui.View<Msg>, s: State, width: f32) {
     for i in 0..s.shelves.len() {
         let row = s.shelves[i]
         if row.cards.is_empty() { continue }
+        hide_far(s, i)
         v.col_ix(i, ui.Box {}) { v => home_shelf(mut v, s, row, width) }
     }
-    if s.shelves.is_empty() && s.error.is_empty() && s.recent.is_empty() {
+    if !s.live.loading && s.shelves.is_empty() && s.error.is_empty() && s.recent.is_empty() {
         line(mut v, "empty", "No recommendations yet", .Fill, type_of(16.0, REGULAR, DIM))
     }
 }
 
 priv fn moods(mut v: ui.View<Msg>, s: State, width: f32) {
-    let labels = [
-        ("Podcasts", 82.5f32), ("Romance", 83.0), ("Relax", 58.0), ("Feel good", 85.5), ("Party", 56.5),
-        ("Sad", 48.0), ("Commute", 85.5), ("Sleep", 59.0), ("Energise", 77.5), ("Work out", 79.5),
-    ]
+    let labels: Vec<str> = if s.connected { s.live.moods.clone() } else {
+        ["Podcasts", "Romance", "Relax", "Feel good", "Party", "Sad", "Commute", "Sleep", "Energise", "Work out"]
+    }
+    if labels.is_empty() { return }
     let font = ui.Font.aligned(14.0, REGULAR, .Center)
     let chip = v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x221d29)), hover_bg: .Some(ink(0x352f3b)) })
     let text = v.style(ui.Style { font, color: .Some(ink(TEXT)) })
@@ -64,8 +119,9 @@ priv fn moods(mut v: ui.View<Msg>, s: State, width: f32) {
             room -= 48.0
         }
         for i in first..labels.len() {
-            let (name, w) = labels[i]
+            let name = labels[i]
             let reserve = if i + 1 < labels.len() { 48.0f32 } else { 0.0 }
+            let w = std.f32.min(width - 96.0, std.f32.ceil(v.measure_text(name, font)) + 24.0)
             if w + reserve > room {
                 shelf_arrow(mut v, s, "right", "moods", i, true)
                 break
@@ -93,18 +149,26 @@ priv fn shelf_arrow(mut v: ui.View<Msg>, s: State, direction: str, name: str, of
     v.describe(0, if direction == "left" { "Previous" } else { "Next" })
 }
 
+priv fn shelf_pill(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+    let pill = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(0x454545)), hover_bg: .Some(ink(0x292929)) })
+    v.row(key, ui.Box { w: px(77.0), h: px(36.0), align: .Center, justify: .Center, style: pill }) { v =>
+        v.on_click(msg.clone())
+        v.text_box("text", label, px(62.0), px(20.0), v.style(ui.Style { font: ui.Font.aligned(14.0, MEDIUM, .Center), color: .Some(ink(TEXT)) }))
+    }
+}
+
 priv fn home_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32) {
     let tracks = for c in shelf.cards {
         if c.kind != .All { break false }
     } else { true }
-    let picks = tracks || shelf.name == "Quick picks" || shelf.name == "Song mixes"
-    let gap = if picks && width >= 690.0 { std.f32.min(92.0, width / 9.0) } else if width < 480.0 { 14.0f32 } else { 24.0 }
+    let speed = std.text.lower(shelf.name.trim()) == "speed dial"
+    let picks = !speed && (tracks || shelf.name == "Quick picks" || shelf.name == "Song mixes")
+    let gap = if picks && width >= 690.0 { std.f32.min(92.0, width / 9.0) } else if speed { 8.0f32 } else if width < 480.0 { 14.0 } else { 24.0 }
     let cols = if picks {
         if width > 1100.0 { 3u64 } else if width >= 690.0 { 2 } else { 1 }
-    } else {
-        std.num.max(2, ((width + gap) / 165.0).to_u64())
-    }
-    let count = if picks { cols * 4 } else { cols }
+    } else if speed { std.num.max(3, ((width + gap) / 190.0).to_u64()) }
+    else { std.num.max(2, ((width + gap) / 165.0).to_u64()) }
+    let count = if picks { cols * 4 } else if speed { cols * if cols == 3 { 3 } else { 2 } } else { cols }
     let last = shelf.cards.len() - std.num.min(count, shelf.cards.len())
     let first = std.num.min(last, s.offsets.lookup(shelf.name) ?? 0)
     let size = (width + gap) / cols.to_f32() - gap
@@ -117,12 +181,9 @@ priv fn home_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32) {
             let font = if width < 500.0 { 22.0f32 } else { 28.0 }
             v.text_box("heading", shelf.name, .Fill, px(36.0), v.style(card_type(shelf.name, font, TITLE, TEXT)))
             v.describe_heading()
-            if picks && width >= 460.0 {
-                let pill = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(ink(0x454545)), hover_bg: .Some(ink(0x292929)) })
-                v.row("play", ui.Box { w: px(77.0), h: px(36.0), align: .Center, justify: .Center, style: pill }) { v =>
-                    v.on_click(.Command("playShelf", shelf.name.clone()))
-                    v.text_box("text", "Play all", px(62.0), px(20.0), v.style(ui.Style { font: ui.Font.aligned(14.0, MEDIUM, .Center), color: .Some(ink(TEXT)) }))
-                }
+            if (picks || speed) && width >= 460.0 {
+                if speed { shelf_pill(mut v, "history", "History", .Command("open", "https://music.youtube.com/history")) }
+                else { shelf_pill(mut v, "play", "Play all", .Command("playShelf", shelf.name.clone())) }
                 v.spacer("sep", px(0.0), px(1.0))
             }
             if last > 0 {
@@ -133,6 +194,8 @@ priv fn home_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32) {
         v.spacer("gap", .Fill, px(16.0))
         if picks {
             quick_picks(mut v, s, shelf.cards, first, cols, size, gap)
+        } else if speed {
+            speed_dial(mut v, s, shelf.cards, first, count, cols, size, gap)
         } else {
             v.row("albums", ui.Box { gap }) { v =>
                 for i in first..std.num.min(first + count, shelf.cards.len()) {
@@ -151,6 +214,36 @@ priv fn home_shelf(mut v: ui.View<Msg>, s: State, shelf: Shelf, width: f32) {
             }
         }
         v.spacer("end", .Fill, px(80.0))
+    }
+}
+
+// Square tiles with the name over the picture, as on the website.
+priv fn speed_dial(mut v: ui.View<Msg>, s: State, cards: Vec<Card>, first: u64, count: u64, cols: u64, size: f32, gap: f32) {
+    let shade = ui.Gradient { from: ink(BACK, 0.0), to: ink(BACK, 0.8), vertical: true }
+    let clip = v.style(ui.Style { radius: 6.0, clip_children: true })
+    let end = std.num.min(first + count, cards.len())
+    v.col("tiles", ui.Box { gap }) { v =>
+        for row in 0..(end - first + cols - 1) / cols {
+            let start = first + row * cols
+            v.row_ix(row, ui.Box { gap }) { v =>
+                for i in start..std.num.min(start + cols, end) {
+                    let c = cards[i]
+                    v.stack_ix(i, ui.Box { w: px(size), h: px(size), style: clip }) { v =>
+                        v.on_click(.Open(c.clone()))
+                        v.describe(0, c.name)
+                        cover(mut v, s, c.cover, size, 6.0)
+                        v.col("over", ui.Box { h: .Fill, justify: .End }) { v =>
+                            v.col("shade", ui.Box {
+                                h: px(size * 0.45), justify: .End, pad: ui.Insets.xy(8.0, 8.0),
+                                style: v.style(ui.Style { gradient: .Some(shade) })
+                            }) { v => line(mut v, "name", c.name, .Fill, card_type(c.name, 14.0, MEDIUM, TEXT)) }
+                        }
+                        v.row("corner", ui.Box { justify: .End, pad: ui.Insets.all(6.0) }) { v => card_more(mut v, s, c, false, true) }
+                    }
+                    card_input(mut v, c)
+                }
+            }
+        }
     }
 }
 

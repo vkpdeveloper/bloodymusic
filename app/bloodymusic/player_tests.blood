@@ -1,0 +1,105 @@
+namespace bloodymusic
+
+const SONG_A: str = "https://music.youtube.com/watch?v=aaaaaaaaaaa"
+const SONG_B: str = "https://music.youtube.com/watch?v=bbbbbbbbbbb"
+
+fn test_player() -> Player {
+    let player = Player {}
+    player_update(mut player, mut Live { audio: "http://127.0.0.1:4000/key/" })
+    player
+}
+
+fn sent(mut player: Player, action: str, value: str = "") -> bool {
+    player_command(mut player, Command { action: action.clone(), value: value.clone() })
+}
+
+test "a clicked song starts before its details arrive and is not started twice" {
+    let player = test_player()
+    // The helper still hears about the song to build its queue.
+    assert !sent(mut player, "open", SONG_A)
+    assert player.opened == "aaaaaaaaaaa" && player.calls == [PlayerCall.Play(0)]
+    player.calls.clear()
+    // An update sent before the helper read the click must not bring back the previous song.
+    let late = Live { audio: player.audio.clone(), playSerial: 1, videoId: "bbbbbbbbbbb" }
+    player_update(mut player, mut late)
+    let answer = Live { audio: player.audio.clone(), playSerial: 2, videoId: "aaaaaaaaaaa", duration: 200.5 }
+    player_update(mut player, mut answer)
+    assert player.opened == "aaaaaaaaaaa" && player.calls.is_empty()
+    assert answer.playing && answer.duration == 200.5
+    // An update without playback state changes nothing.
+    player_update(mut player, mut Live { error: "The page data is too large." })
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 2, videoId: "aaaaaaaaaaa" })
+    assert player.calls.is_empty()
+    // From here the helper's own choices play again.
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 3, videoId: "bbbbbbbbbbb" })
+    assert player.opened == "bbbbbbbbbbb" && player.calls == [PlayerCall.Play(0)]
+}
+
+test "the end of a song is reported once and repeat plays it again" {
+    let player = test_player()
+    let s = demo()
+    s.connected = true
+    s.live.videoId = "aaaaaaaaaaa"
+    s.live.duration = 200.5
+    let _ = sent(mut player, "open", SONG_A)
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 1, videoId: "aaaaaaaaaaa" })
+    player_event(mut player, mut s, PlayerEvent { position: 200500, duration: 200480, ended: true })
+    player_event(mut player, mut s, PlayerEvent { position: 200500, duration: 200480, ended: true })
+    assert s.pending.len() == 1 && s.pending[0].action == "ended"
+    assert !s.live.playing && s.live.duration == 200.5
+    player.calls.clear()
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 2, videoId: "aaaaaaaaaaa" })
+    assert player.calls == [PlayerCall.Play(0)] && player.event.playing && !player.event.ended
+}
+
+test "playback controls stay in the app and show at once" {
+    let player = test_player()
+    assert sent(mut player, "toggle") && player.calls.is_empty()
+    let _ = sent(mut player, "open", SONG_A)
+    player.calls.clear()
+    assert sent(mut player, "toggle") && !player.event.playing
+    assert sent(mut player, "toggle") && player.event.playing
+    assert sent(mut player, "seek", "12.5") && player.event.position == 12500
+    assert sent(mut player, "volume", "40") && sent(mut player, "mute")
+    assert player.calls == [PlayerCall.Pause, PlayerCall.Resume, PlayerCall.Seek(12500), PlayerCall.Volume(40), PlayerCall.Volume(0)]
+    let live = Live { videoId: "aaaaaaaaaaa" }
+    show_player(player, mut live)
+    assert live.playing && live.position == 12.5 && live.volume == 0.0
+    // A finished song is no longer loaded, so play and seek start it again.
+    player.event = PlayerEvent { position: 200000, ended: true }
+    assert sent(mut player, "seek", "30") && player.calls == [PlayerCall.Play(30000)]
+    player.event = PlayerEvent { position: 200000, ended: true }
+    assert sent(mut player, "toggle") && player.calls == [PlayerCall.Play(0)]
+}
+
+test "a failed song explains itself where it is and clears once another plays" {
+    let player = test_player()
+    let s = demo()
+    s.connected = true
+    s.panel = "queue"
+    s.live.videoId = "aaaaaaaaaaa"
+    let _ = sent(mut player, "open", SONG_A)
+    let failed = PlayerEvent { error: "Could not play this song." }
+    player_event(mut player, mut s, failed.clone())
+    assert s.panel == "queue" && s.error == "Could not play this song." && !s.live.playing
+    let reason = Live { audio: player.audio.clone(), videoId: "aaaaaaaaaaa", error: "This song isn't available." }
+    player_update(mut player, mut reason)
+    assert reason.error == "This song isn't available."
+    s.live.error = move reason.error
+    player_event(mut player, mut s, move failed)
+    assert s.error == "This song isn't available."
+    let _ = sent(mut player, "open", SONG_B)
+    player_event(mut player, mut s, PlayerEvent { position: 100, playing: true })
+    assert s.error.is_empty() && s.live.playing
+}
+
+test "only valid songs reach the player, and only once the helper can serve them" {
+    let player = Player {}
+    let _ = sent(mut player, "open", SONG_A)
+    assert player.opened.is_empty() && player.requested.is_empty()
+    player_update(mut player, mut Live { audio: "http://127.0.0.1:4000/key/", playSerial: 1, videoId: "aaaaaaaaaaa" })
+    assert player.opened == "aaaaaaaaaaa"
+    player.calls.clear()
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 2, videoId: "../../other" })
+    assert player.opened == "aaaaaaaaaaa" && player.calls.is_empty()
+}

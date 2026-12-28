@@ -34,10 +34,13 @@ case "$platform" in
         ;;
 esac
 
-mkdir -p "$assets/app/bloodymusic/pretend" "$assets/extension"
+mkdir -p "$assets/app/bloodymusic/pretend" "$assets/service"
 cp -R app/bloodymusic/fonts "$assets/app/bloodymusic/"
 cp -R app/bloodymusic/pretend/covers "$assets/app/bloodymusic/pretend/"
-cp extension/*.js extension/manifest.json "$assets/extension/"
+tools/setup-node "$assets/service"
+for file in service/*.mjs; do
+    [[ $file == *.test.mjs ]] || cp "$file" "$assets/service/"
+done
 cp -R licenses NOTICE README.md "$folder/"
 if [[ $platform == macos-universal ]]; then
     codesign --force --sign - "$app"
