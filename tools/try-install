@@ -13,5 +13,5 @@ sh < install.sh
 sh < install.sh
 if [[ $(uname -s) == Linux ]]; then
     timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/earbleed" --frames 1
-    wait $helper || { cat "$release/helper.log"; exit 1; }
+    wait "$helper" || { cat "$release/helper.log"; exit 1; }
 fi

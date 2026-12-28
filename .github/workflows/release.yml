@@ -108,7 +108,7 @@ jobs:
           else
             tools/try-install
           fi
-          wait $tests || { cat out/tests.log; exit 1; }
+          wait "$tests" || { cat out/tests.log; exit 1; }
           tail -1 out/tests.log
           # Blood never trims this folder. Start over when it gets big, so restoring it stays quick.
           if (( $(du -sm "$BLOOD_DB" | cut -f1) > 1000 )); then rm -rf "$BLOOD_DB"; fi
