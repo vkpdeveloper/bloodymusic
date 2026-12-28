@@ -40,3 +40,7 @@ uint64_t bm_look(void) {
     return (uint64_t)known;
 }
 #endif
+
+// Non-Metal hosts draw the moving name through their regular text renderer.
+void bm_display_font(const uint8_t *path, uint64_t length) {}
+uint64_t bm_letter(const uint8_t *bytes, uint64_t len, uint64_t em, uint64_t w, uint8_t *out, uint64_t capacity) { return 0; }

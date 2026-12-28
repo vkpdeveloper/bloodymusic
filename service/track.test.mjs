@@ -59,7 +59,7 @@ test("open validates one watch ID, starts immediately and only enriches the curr
 
 test("manual edits take precedence over late queue responses", async () => {
   const p = fixture();
-  p.command("open", a.url, tracks);
+  p.command("radio", a.url, tracks);
   assert.ok(p.command("add", b.url, tracks));
   assert.equal(p.command("add", b.url + "&list=x", tracks), false);
   p.command("add", c.url, tracks);
@@ -78,12 +78,13 @@ test("manual edits take precedence over late queue responses", async () => {
   assert.deepEqual(names(p), []);
   assert.equal(p.snapshot().title, "c");
   assert.equal(p.snapshot().playSerial, 2);
+  assert.equal(p.snapshot().canNext, false);
   assert.equal(p.command("ended"), false);
 });
 
 test("shelf order, shuffle, repeat, skip, and completed playback only change serial on play", () => {
   const p = fixture();
-  p.command("play", "", [a, b, c, a, { url: "https://music.youtube.com/browse/not-a-song" }]);
+  p.command("play", "", [a, b, c, { url: "https://music.youtube.com/browse/not-a-song" }]);
   p.command("shuffle");
   assert.equal(p.snapshot().shuffle, true);
   assert.equal(names(p)[0], "a");
@@ -172,4 +173,104 @@ test("the song to prepare follows the queue, repeat and removals", () => {
   assert.equal(p.upcoming(), "c".repeat(11));
   p.command("repeat");
   assert.equal(p.upcoming(), "");
+});
+
+test("remote modes set an exact value and track details keep the album", async () => {
+  const p = fixture();
+  p.command("play", "", tracks);
+  assert.equal(p.snapshot().canNext, true);
+  assert.equal(p.snapshot().album, "Album");
+  const answer = nextResponse(a);
+  const [tab] = answer.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs;
+  const [row] = tab.tabRenderer.content.musicQueueRenderer.content.playlistPanelRenderer.contents;
+  row.playlistPanelVideoRenderer.longBylineText = { runs: [
+    { text: "Artist • " }, { text: "New album", navigationEndpoint: { browseEndpoint: { browseId: "MPREabc" } } },
+  ] };
+  p.calls[0].resolve(answer);
+  await settle();
+  assert.equal(p.snapshot().album, "New album");
+  p.command("shuffle", "on");
+  const shuffled = names(p);
+  p.command("shuffle", "on");
+  assert.equal(p.snapshot().shuffle, true);
+  assert.deepEqual(names(p), shuffled);
+  p.command("shuffle", "off");
+  assert.deepEqual(names(p), ["a", "b", "c", "d"]);
+  for (const mode of ["one", "one", "all", "off"]) {
+    p.command("repeat", mode);
+    assert.equal(p.snapshot().repeat, mode);
+  }
+});
+
+test("a pressed row owns the order, including repeats, instead of radio or the old queue", async () => {
+  const p = fixture();
+  p.command("open", a.url, [a, b, c]);
+  assert.equal(p.upcoming(), "b".repeat(11));
+  p.calls[0].resolve(nextResponse({ ...a, title: "Details" }, d));
+  await settle();
+  assert.equal(p.snapshot().title, "Details");
+  p.command("ended");
+  assert.equal(p.snapshot().title, "b");
+  const second = { ...b, row: 42 };
+  p.command("open", b.url, [b, c, second, a], 42);
+  assert.equal(p.upcoming(), "a".repeat(11));
+  p.command("previous");
+  assert.equal(p.snapshot().title, "c");
+  p.command("jump", b.url, [], 42);
+  p.command("ended");
+  assert.equal(p.snapshot().title, "a");
+  assert.equal(p.command("ended"), false);
+  p.command("remove", b.url, [], 42);
+  assert.deepEqual(names(p), ["b", "c", "a"]);
+  p.command("radio", b.url + "&list=other", tracks);
+  assert.equal(p.calls.at(-1).body.playlistId, "RDAMVMbbbbbbbbbbb");
+  p.calls.at(-1).resolve(nextResponse(b, d));
+  await settle();
+  assert.deepEqual(names(p), ["b", "d"]);
+});
+
+test("edits and new batches survive shuffle, including removal of the playing row", () => {
+  const p = fixture();
+  p.command("play", "", [a, b, c]);
+  p.command("shuffle", "on");
+  p.command("jump", b.url);
+  p.command("nextInQueue", a.url);
+  p.command("add", d.url, [d]);
+  p.command("shuffle", "off");
+  assert.deepEqual(names(p), ["b", "a", "c", "d"]);
+  p.command("remove", b.url);
+  p.command("nextInQueue", c.url);
+  p.command("ended");
+  assert.equal(p.snapshot().title, "c");
+  p.command("ended");
+  assert.equal(p.snapshot().title, "a");
+});
+
+test("a failed song skips even on repeat one, stale failures and a full failed lap stop", () => {
+  const p = fixture();
+  p.command("play", "", [a, b, c]);
+  p.command("repeat", "one");
+  p.command("failed", "aaaaaaaaaaa");
+  assert.equal(p.snapshot().title, "b");
+  assert.equal(p.command("failed", "aaaaaaaaaaa"), false);
+  assert.equal(p.command("ended", "aaaaaaaaaaa"), false);
+  p.command("repeat", "all");
+  p.command("failed", "bbbbbbbbbbb");
+  assert.equal(p.snapshot().title, "c");
+  assert.equal(p.command("failed", "ccccccccccc"), false);
+  assert.equal(p.snapshot().playSerial, 3);
+  p.command("ended");
+  assert.equal(p.snapshot().title, "a");
+});
+
+test("details for a selected song past the first 80 panel rows still arrive without changing the list", async () => {
+  const p = fixture();
+  p.command("open", c.url, [c, b]);
+  const reply = nextResponse(...Array(100).fill(a), { ...c, title: "Full title" });
+  const [tab] = reply.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs;
+  tab.tabRenderer.content.musicQueueRenderer.content.playlistPanelRenderer.contents.at(-1).playlistPanelVideoRenderer.lengthText = "3:01";
+  p.calls[0].resolve(reply);
+  await settle();
+  assert.equal(p.snapshot().duration, 181);
+  assert.deepEqual(names(p), ["Full title", "b"]);
 });

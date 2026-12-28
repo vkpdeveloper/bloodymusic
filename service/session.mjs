@@ -29,7 +29,7 @@ export class Offline extends Error {}
 // fetch() drops an idle connection after four seconds. This agent keeps it for the next click.
 const agent = new https.Agent({ keepAlive: true });
 
-function open(url, { method = "GET", headers, body, signal }) {
+function open(url, { method = "GET", headers, body, signal, retry = true }) {
   return new Promise((resolve, reject) => {
     const request = https.request(url, { method, agent, signal, headers: { ...headers, "Accept-Encoding": "gzip" } }, answer => {
       const stream = answer.headers["content-encoding"] === "gzip" ? pipeline(answer, createGunzip(), () => {}) : answer;
@@ -37,11 +37,14 @@ function open(url, { method = "GET", headers, body, signal }) {
       for (const [name, values] of Object.entries(answer.headersDistinct)) {
         for (const value of values) received.append(name, value);
       }
-      resolve(new Response(Readable.toWeb(stream), { status: answer.statusCode, headers: received }));
+      // Playback statistics normally return 204, which cannot have a Response body.
+      const empty = [204, 205, 304].includes(answer.statusCode);
+      if (empty) stream.resume();
+      resolve(new Response(empty ? null : Readable.toWeb(stream), { status: answer.statusCode, headers: received }));
     });
     request.on("error", error => {
       // The server may close an idle connection just as it is reused.
-      if (request.reusedSocket && error.code === "ECONNRESET") resolve(open(url, { method, headers, body, signal }));
+      if (retry && request.reusedSocket && error.code === "ECONNRESET") resolve(open(url, { method, headers, body, signal, retry: false }));
       else reject(error);
     });
     request.end(body);
@@ -295,6 +298,35 @@ export class Session {
     return result;
   }
 
+  // Obtain tracking from the signed-in web player. The guest stream belongs
+  // to a different session. A refused report must never renew or end a login.
+  async reportPlay(videoId, signal) {
+    if (!this.signed || this.expired || !/^[\w-]{11}$/.test(videoId)) return;
+    const generation = this.#generation;
+    const data = await this.#send("/player", {
+      videoId, playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } },
+    });
+    if (data.videoDetails?.videoId && data.videoDetails.videoId !== videoId) return;
+    if (signal.aborted || this.expired || generation !== this.#generation) return;
+    const base = data.playbackTracking?.videostatsPlaybackUrl?.baseUrl;
+    if (typeof base !== "string" || !URL.canParse(base)) return;
+    const url = new URL(base);
+    if (!["https://s.youtube.com", "https://www.youtube.com", ORIGIN].includes(url.origin)
+        || url.username || url.password || url.pathname !== "/api/stats/playback") return;
+    url.searchParams.set("ver", "2");
+    url.searchParams.set("c", "WEB_REMIX");
+    url.searchParams.set("cpn", randomBytes(12).toString("base64url"));
+    const cookies = this.#cookies.filter(cookie => url.origin === ORIGIN || cookie.domain === ".youtube.com");
+    const response = await this.#transport(url.href, {
+      method: "GET", retry: false, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT)]),
+      headers: {
+        Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
+        "User-Agent": USER_AGENT, Origin: ORIGIN, Referer: ORIGIN + "/",
+      },
+    });
+    await response.body?.cancel();
+  }
+
   async #send(path, body) {
     const { user, delegated, version, visitor, country } = this.#config;
     const { response, accept } = await this.#fetch(`${ORIGIN}/youtubei/v1${path}?prettyPrint=false`, {
@@ -330,6 +362,7 @@ export class Session {
     if (this.signed && (code === 401 || loggedOut(result))) throw new Rejected("Signed out");
     if (failed(code)) throw new Offline("YouTube Music is busy");
     if (result.error || !response.ok) throw new Error("Music request failed");
+    if (path === "/player") return result;
     if (this.signed) this.#renewed = false;
     else this.#config.visitor ||= result.responseContext?.visitorData ?? "";
     accept();

@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include <shobjidl_core.h>
 #include <stdlib.h>
 #else
 #include <errno.h>
@@ -42,6 +43,7 @@ void bm_prepare(void) {
     strcpy(suffix, ".app/Contents/Resources");
     if (chdir(path) != 0) return;
 #elif defined(_WIN32)
+    SetCurrentProcessExplicitAppUserModelID(L"com.vkpdeveloper.bloodymusic");
     wchar_t path[32768];
     DWORD n = GetModuleFileNameW(NULL, path, 32768);
     if (!n || n >= 32768) return;

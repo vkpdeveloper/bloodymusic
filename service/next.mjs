@@ -55,11 +55,15 @@ function item(row) {
     url = origin + "/browse/" + target;
   } else return;
   const subtitle = text(card.shortBylineText || card.longBylineText || card.subtitle || column(1));
+  const album = text(list(card.longBylineText?.runs).find(run => {
+    const target = run?.navigationEndpoint?.browseEndpoint;
+    return pageType(target) === "MUSIC_PAGE_TYPE_ALBUM" || /^MP(RE|AL)/.test(id(target?.browseId));
+  })?.text);
   const time = text(video?.lengthText);
-  return { title, subtitle, kind, url, cover: cover(card.thumbnail || card.thumbnailRenderer), ...(seconds(time) && { time }) };
+  return { title, subtitle, ...(album && { album }), kind, url, cover: cover(card.thumbnail || card.thumbnailRenderer), ...(seconds(time) && { time }) };
 }
 
-export function next(json) {
+export function next(json, selected) {
   const renderer = json?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer;
   let panel = json?.continuationContents?.playlistPanelContinuation;
   let lyricsId = "";
@@ -72,8 +76,10 @@ export function next(json) {
     const type = pageType(browse);
     if (type === "MUSIC_PAGE_TYPE_TRACK_LYRICS" || key.startsWith("MPLYt_")) lyricsId = key;
   }
-  // A queue may intentionally repeat a song. Preserve server order and duplicates.
-  const rows = list(panel?.contents).slice(0, 80);
+  // For a list play only the selected song matters, wherever it occurs in the panel.
+  const contents = list(panel?.contents);
+  const match = selected && contents.find(row => queued(row)?.videoId === selected);
+  const rows = match ? [match] : contents.slice(0, 80);
   const queue = rows.map(item).filter(entry => entry?.kind === "track");
   const durations = new Map(rows.map(queued).filter(row => row?.videoId).map(row => [row.videoId, seconds(text(row.lengthText))]));
   return { queue, durations, lyricsId };

@@ -1,0 +1,397 @@
+namespace bloodymusic
+
+priv fn step_spring(mut spring: Spring, to: f32, dt: f32, w: f32, damping: f32, calm: bool) -> bool {
+    spring.to = to
+    if spring.x == to && spring.v == 0.0 { return false }
+    let steps = std.f32.ceil(dt * 250.0).to_u64() + 1
+    let h = dt / steps.to_f32()
+    for _ in 0..steps {
+        spring.v += (w * w * (to - spring.x) - 2.0 * damping * w * spring.v) * h
+        spring.x += spring.v * h
+    }
+    let tolerance = std.f32.max(0.0015, std.f32.abs(to) * 0.000003)
+    if calm || std.f32.abs(to - spring.x) < tolerance && std.f32.abs(spring.v) < tolerance * w {
+        spring.x = to ; spring.v = 0.0
+        return false
+    }
+    true
+}
+
+fn advance_profile(mut sh: ui.Window, mut s: State, now: u64, jobs: std.sync.Channel<Decode>, results: std.sync.Channel<Decoded>, wait: bool) -> bool needs { ui.WindowHost, Desktop } {
+    let changed = art_step(mut sh, mut s, jobs, results, now, wait)
+    if !in_profile(s) && !s.profile.closing { return changed }
+    let f = s.view.get()
+    if in_profile(s) {
+        typeset(sh, mut s, f)
+        if s.calm || s.profile.opened >= 0.016 { bake_name(mut sh, mut s.atlas, s.profile.layout) }
+    }
+    if !s.profile.closing && (s.profile.depth is .Face | .Wall || s.profile.face.x > 0.0) && s.atlas.tiles.is_empty() {
+        s.atlas.tiles = mosaic(s.atlas.colors, s.atlas.swatches, s.profile.plays)
+    }
+    let elapsed = ((now - std.num.min(now, s.profile.last)).to_f64() * 1e-9).to_f32()
+    let dt = if s.profile.last == 0 { 0.0f32 } else { std.f32.min(0.034, elapsed) }
+    s.profile.last = now
+    let busy = advance_motion(mut s.profile, f, dt, s.calm)
+    if busy { s.moving.set(true) }
+    if s.profile.closing && !busy { s.profile = Profile {} ; free_atlas(mut sh, mut s.atlas) }
+    changed || busy
+}
+
+priv fn advance_motion(mut a: Profile, f: Frame, dt: f32, calm: bool) -> bool {
+    let closing = a.closing
+    if closing { a.closed += dt }
+    a.opened = if calm { 2.0 } else { a.opened + dt }
+    if !a.plays.is_empty() { a.loaded = if calm { 2.0 } else { a.loaded + dt } }
+    let busy = !closing && (a.opened < 1.0 || !a.plays.is_empty() && a.loaded < 1.12)
+    let thread = a.depth is .Thread
+    let wall = a.depth is .Wall
+    let face = a.depth is .Face || wall
+    let t: f32 = if calm { 2.0 } else { dt }
+    a.line = unit(a.line + if thread { t / 1.55 } else { -t / 0.85 })
+    a.pull = unit(a.pull + if thread { t / 1.55 } else { -t / 0.5 })
+    if thread { a.dim = unit(a.dim + t / 0.25) }
+    else if a.line < 0.68 { a.dim = unit(a.dim - t / 0.28) }
+    if a.line != (if thread { 1.0 } else { 0.0 }) { busy = true }
+    if step_spring(mut a.face, if face { 1.0 } else { 0.0 }, dt, if face { 5.4 } else { 7.0 }, 1.0, calm) { busy = true }
+    if step_spring(mut a.lens, if a.hover && a.depth is .Face { 1.0 } else { 0.0 }, dt, 12.0, 1.0, calm) { busy = true }
+    if step_spring(mut a.spread, if wall { 1.0 } else { 0.0 }, dt, 5.2, 1.0, calm) { busy = true }
+    if a.snap > 0.0 && a.down is .None {
+        a.snap -= t
+        if a.snap <= 0.0 {
+            if thread { a.front.to = std.f32.floor(a.front.to + 0.5) }
+            else if a.scroll.to < a.layout.range { a.scroll.to = if a.scroll.to > a.layout.range * 0.5 { a.layout.range } else { 0.0 } }
+        } else { busy = true }
+    }
+    for i in 0..a.plays.len() {
+        let to: f32 = if a.aim == .Track(i) { 1.0 } else { 0.0 }
+        if step_spring(mut a.plays[i].peek, to, dt, 18.0, 1.0, calm) { busy = true }
+    }
+    let offset = std.f32.clamp(a.scroll.to, 0.0, a.layout.end)
+    let grid = std.f32.clamp(a.wall.to, 0.0, a.layout.limit)
+    let front = a.front.to
+    if step_spring(mut a.scroll, offset, dt, 18.0, 1.0, calm) { busy = true }
+    if step_spring(mut a.wall, grid, dt, 16.0, 1.0, calm) { busy = true }
+    if step_spring(mut a.front, front, dt, 11.0, 1.0, calm) { busy = true }
+    if a.line > 0.0 && swing_covers(mut a, f, dt, calm) { busy = true }
+    let k = unit(a.scroll.x / std.f32.max(1.0, a.layout.range))
+    let (x, y) = (avatar_x(f), avatar_y(f))
+    let n = a.layout.letters.len()
+    for i in 0..n {
+        let l = a.layout.letters[i]
+        let target_x = if closing { x } else { mix(l.x, l.small, k) }
+        let target_y = if closing { y } else { mix(l.y, f.head_y + 29.0 + f.name * 0.36, k) }
+        let target_z = if closing { 1.0f32 } else { mix(l.z, a.layout.compact, k) }
+        if l.size.x == 0.0 {
+            a.layout.letters[i].dx.x = x ; a.layout.letters[i].dy.x = y ; a.layout.letters[i].size.x = 2.0
+        }
+        if !closing && a.opened < 0.02 + i.to_f32() * std.f32.min(0.026, 0.26 / n.to_f32()) { continue }
+        if closing && !calm && a.closed < (n - i - 1).to_f32() * std.f32.min(0.014, 0.13 / n.to_f32()) { busy = true ; continue }
+        let w = mix(34.0, 17.0, i.to_f32() / std.f32.max(1.0, n.to_f32() - 1.0))
+        let first = a.opened < 0.9 && k == 0.0
+        let damp: f32 = if closing { 1.0 } else { 0.76 }
+        if step_spring(mut a.layout.letters[i].dx, target_x, dt, if closing { 17.0 } else if first { 12.5 } else { w }, damp, calm) { busy = true }
+        if step_spring(mut a.layout.letters[i].dy, target_y, dt, if closing { 14.0 } else if first { 14.5 } else { w }, damp, calm) { busy = true }
+        if step_spring(mut a.layout.letters[i].size, target_z, dt, if closing { 20.0 } else if first { 12.0 } else { w }, damp, calm) { busy = true }
+    }
+    if !thread && a.dim > 0.0 { busy = true }
+    if a.size.x == 0.0 { a.px.x = x ; a.py.x = y ; a.size.x = 26.0 }
+    let (b, c) = (a.layout.photo, a.layout.small)
+    let tx = if closing { x } else { mix(b.x + b.w / 2.0, c.x + c.w / 2.0, k) }
+    let ty = if closing { y } else { mix(b.y + b.w / 2.0, c.y + c.w / 2.0, k) }
+    let d = if closing { 26.0f32 } else { mix(b.w, c.w, k) }
+    if closing && a.closed < 0.04 && !calm { return true }
+    if step_spring(mut a.px, tx, dt, if closing { 13.0 } else { 12.0 }, if closing { 0.8 } else { 0.76 }, calm) { busy = true }
+    if step_spring(mut a.py, ty, dt, if closing { 11.0 } else { 15.5 }, if closing { 0.8 } else { 0.76 }, calm) { busy = true }
+    if step_spring(mut a.size, d, dt, if closing { 14.0 } else { 12.0 }, if closing { 0.8 } else { 0.76 }, calm) { busy = true }
+    a.portrait = square(a.px.x, a.py.x, a.size.x)
+    busy
+}
+
+fn square(x: f32, y: f32, d: f32) -> ui.Rect { ui.Rect { x: x - d / 2.0, y: y - d / 2.0, w: d, h: d } }
+
+fn profile_alpha(p: Profile) -> f32 {
+    unit(1.0 - p.face.x * 3.2) * (1.0 - p.dim)
+}
+
+fn profile_view(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let a = s.profile
+    let alpha = profile_alpha(a)
+    if alpha > 0.0 {
+        flow_view(mut v, s, f, p, alpha)
+        name_view(mut v, s, f, p, alpha)
+    }
+    let head = unit((0.18 - alpha) / 0.18)
+    if head > 0.0 {
+        let w = if a.line > 0.0 && !f.phone { f.w - 315.0 } else if a.spread.x > 0.0 || f.phone { f.w - 2.0 * f.g } else { face_box(f).x - 2.0 * f.g }
+        at(mut v, "identity", f.g, f.head_y, w, HEAD_H, ui.Style { opacity: clear(p, head) }) { v =>
+            v.on_click(.Back)
+            let font = face_for(s.live.account, TITLE)
+            music_words(mut v, s, "w", s.live.account, w, HEAD_H, type_of(f.name, font, p.text))
+            let x = v.measure_text(s.live.account, ui.Font.sized(f.name, font)) + 10.0
+            if a.line > 0.0 && x + 75.0 <= w {
+                at(mut v, "handle", x, 6.0, w - x, HEAD_H, ui.Style {}) { v =>
+                    music_words(mut v, s, "w", s.live.handle, w - x, HEAD_H, type_of(15.0, REGULAR, p.dim))
+                }
+            }
+        }
+    }
+    if a.face.x > 0.0 { wall_view(mut v, s, f, p) }
+    if a.line > 0.0 { thread_view(mut v, s, f, p) }
+    at(mut v, "return", 0.0, f.head_y, f.g, HEAD_H, ui.Style {}) { v =>
+        v.on_click(.Back)
+        v.describe(0, "Back")
+        at(mut v, "mark", f.g / 2.0 - 9.0, 20.0, 18.0, 18.0, ui.Style { opacity: clear(p, unit((a.opened - 0.16) * 4.0)) }) { v => back_mark(mut v, "m", 18.0, p.dim) }
+    }
+}
+
+fn settings(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, y: f32, alpha: f32, handle: bool) {
+    let theme = s.profile.theme
+    let labels = if theme { ["System", "Dark", "Light"] } else { ["Theme", "Keys", if s.confirm { "Sign out?" } else { "Sign out" }] }
+    let x = f.w - f.g
+    for n in 0u64..3 {
+        let i = 2 - n
+        let active = if theme { s.theme == [Theme.System, .Dark, .Light][i] } else { false }
+        x = word(mut v, p, labels[i], .Profile(.Setting(i)), active || s.profile.aim == .Setting(i), x, y, 44.0, alpha)
+        if f.phone { x += 10.0 }
+    }
+    if handle && x > f.g {
+        at(mut v, "handle", f.g, y, x - f.g, 44.0, ui.Style { opacity: clear(p, alpha) }) { v =>
+            music_words(mut v, s, "w", s.live.handle, x - f.g, 44.0, type_of(15.0, REGULAR, p.dim))
+        }
+    }
+}
+
+fn portrait(mut v: ui.View<Msg>, s: State, p: Ink, r: ui.Rect, alpha: f32, back: bool) {
+    let chosen = !back && s.profile.aim is .Photo
+    let k = v.spring("focus", if chosen { 1.0 } else { 0.0 }, QUICK)
+    let z = r.w * (1.0 + 0.045 * k)
+    let x = r.x + (r.w - z) / 2.0
+    let y = r.y + (r.w - z) / 2.0
+    at(mut v, "photo", x, y, z, z, ui.Style { clip_children: true, corners: .Circle, opacity: clear(p, alpha), bg: .Some(if chosen { p.dim } else { p.blank }) }) { v =>
+        if back { v.on_click(.Back) }
+        else if !s.rows.is_empty() && !s.profile.closing { v.on_click(.Profile(.Photo)) }
+        v.describe(0, s.live.account)
+        let art = if !s.atlas.photo.is_none() { s.atlas.photo } else if s.covers.get_view(s.live.avatar) is .Some(photo) { photo.textures[0] } else { ui.ImageId.none() }
+        if art.is_none() {
+            centered(mut v, first_letter(s.live.account), z, z, if z < 40.0 { 14.0 } else { 24.0 }, p.text)
+        } else {
+            v.image("i", ui.Size { w: z, h: z }, art)
+            v.decorative()
+        }
+    }
+}
+
+fn name_view(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, alpha: f32) {
+    let a = s.profile
+    let l = a.layout
+    if l.letters.is_empty() { return }
+    if s.atlas.name.is_none() && !std.os.macos() {
+        for i in 0..l.letters.len() {
+            let u = l.letters[i]
+            let z = u.size.x
+            if z < 6.0 { continue }
+            let x = u.dx.x
+            let w = z * u.w + 4.0
+            if x + w > a.portrait.x + 4.0 && a.scroll.x >= l.range && !a.closing { continue }
+            at(mut v, "letter$i", x, u.dy.x - z * 0.86, w, z, ui.Style { opacity: clear(p, alpha * unit((z - 6.0) / std.f32.clamp(std.f32.min(u.z, l.compact) - 6.0, 1.0, 18.0))) }) { v =>
+                music_words(mut v, s, "w", u.word, w, z, type_of(z, face_for(u.word, TITLE), p.text))
+            }
+        }
+    }
+    portrait(mut v, s, p, a.portrait, alpha, false)
+}
+
+fn marked(s: State) -> Option<u64> {
+    if s.live.playingRow != 0 { for i in 0..s.rows.len() { if s.rows[i].row == s.live.playingRow { return .Some(i) } } }
+    if s.profile.marked is .Some(i) && i < s.rows.len() && playing(s, s.rows[i]) { return .Some(i) }
+    if !s.live.videoId.is_empty() { for i in 0..s.rows.len() { if playing(s, s.rows[i]) { return .Some(i) } } }
+    .None
+}
+
+priv fn roof(a: Profile) -> f32 {
+    let y = 112.0 + std.f32.max(0.0, a.layout.range - a.scroll.x)
+    if a.opened > 0.9 {
+        for u in a.layout.letters { y = std.f32.max(y, u.dy.x + 29.0) }
+    }
+    y
+}
+
+priv fn flow_view(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, alpha: f32) {
+    let a = s.profile
+    let floor = f.h - FOOT
+    let top = roof(a)
+    let now = marked(s)
+    let k = alpha * settle(a.opened - 0.15, 0.54) * unit(1.0 - a.scroll.x / 46.0)
+    if k > 0.0 { settings(mut v, s, f, p, a.layout.body - a.scroll.x + 26.0 * (1.0 - k), k, true) }
+    at(mut v, "flow", 0.0, top, f.w, floor - top, ui.Style { clip_children: true }) { v =>
+        for n in 0..a.layout.lines.len() {
+            let l = a.layout.lines[n]
+            let y = l.y - a.scroll.x
+            if y + l.h <= top { continue }
+            if y >= floor { break }
+            let lift = settle(a.loaded - 0.19 - std.f32.min(0.43, n.to_f32() * 0.038), 0.52)
+            if lift <= 0.0 { continue }
+            let dy = 34.0 * (1.0 - lift)
+            let shift: f32 = 0.0
+            for j in 0..l.parts.len() {
+                let q = l.parts[j]
+                let x = q.x + shift
+                let lit = a.aim == q.aim
+                let day = q.aim is .Day(_)
+                let ink = if lit { p.text } else if day { p.dim } else { shade(0x9ea0a4, 0x535b64, p.light) }
+                let baseline = l.baseline - a.scroll.x - top + dy
+                let h = q.z * 1.42
+                let start = baseline - q.z * 1.07
+                let height = h + std.f32.min(0.0, start) * 2.0
+                let w = q.w + 3.0
+                let font = face_for(q.text, if day { REGULAR } else { MEDIUM })
+                at(mut v, "t$n.$j", x, start, w, height, ui.Style { opacity: clear(p, alpha * lift) }) { v =>
+                    music_words(mut v, s, "t", q.text, w, height, type_of(q.z, font, ink))
+                }
+                if q.sign.is_empty() { continue }
+                let .Track(i) = q.aim else { continue }
+                let end = x + q.w
+                if now == .Some(i) {
+                    let d = std.f32.max(7.0, q.z * 0.17)
+                    at(mut v, "playing", end + 1.0, baseline - d, d, d, ui.Style { bg: .Some(p.red), corners: .Circle, opacity: clear(p, alpha * lift) }) { _v => }
+                } else {
+                    at(mut v, "sign$n.$j", end, start, q.z, height, ui.Style { opacity: clear(p, alpha * lift) }) { v =>
+                        words(mut v, "t", q.sign, q.z, height, type_of(q.z, MEDIUM, ink))
+                    }
+                }
+                let open = a.plays[i].peek.x
+                if open < 0.002 { continue }
+                shift += open * l.slot
+                if !f.phone {
+                    let left = end + 18.0 + q.z * 0.25 + l.pic - (1.0 - open) * 22.0
+                    let note = s.rows[i].note
+                    let font = type_of(14.0, REGULAR, p.dim)
+                    at(mut v, "artist$i", left, y - top + dy, 76.0, l.h, ui.Style { opacity: clear(p, open * lift * alpha) }) { v =>
+                        if v.measure_text(note, ui.Font.sized(14.0, REGULAR)) > 74.0 && note.contains(" ") {
+                            let pair = std.text.split_once(note, " ") ?? return
+                            at(mut v, "two", 0.0, (l.h - 34.0) / 2.0, 76.0, 34.0, ui.Style {}) { v =>
+                                music_words(mut v, s, "a", pair.before, 76.0, 17.0, font)
+                                at(mut v, "bottom", 0.0, 17.0, 76.0, 17.0, ui.Style {}) { v => music_words(mut v, s, "b", pair.after, 76.0, 17.0, font) }
+                            }
+                        } else { music_words(mut v, s, "w", note, 76.0, l.h, font) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn profile_hit(s: State, x: f32, y: f32) -> Aim {
+    let a = s.profile
+    let f = s.view.get()
+    if y >= f.h - FOOT { return .None }
+    if a.depth is .Thread { return thread_hit(s, f, x, y) }
+    if a.depth is .Wall {
+        if y < 100.0 { return .None }
+        for i in 0..a.plays.len() {
+            let q = a.plays[i]
+            if x >= q.x && x < q.x + a.layout.tile && y + a.wall.x >= q.y && y + a.wall.x < q.y + a.layout.tile { return .Track(i) }
+        }
+        return .None
+    }
+    if a.depth is .Face { return .None }
+    if a.portrait.contains(x, y) && !s.rows.is_empty() { return .Photo }
+    if y < roof(a) { return .None }
+    for l in a.layout.lines {
+        if y + a.scroll.x < l.y || y + a.scroll.x >= l.y + l.h { continue }
+        let shift: f32 = 0.0
+        for q in l.parts {
+            if !q.sign.is_empty() && q.aim is .Track(i) { shift += a.plays[i].peek.x * l.slot }
+            if x >= f.g - 8.0 && x < q.x + shift + q.w + (if q.sign.is_empty() { 4.0 } else { q.z * 0.33 }) { return q.aim }
+        }
+    }
+    .None
+}
+
+fn profile_input(mut s: State, e: ui.InputEvent) {
+    let (x, y) = (e.x, e.y)
+    let depth = s.profile.depth
+    let f = s.view.get()
+    if depth is .Thread && s.profile.line == 1.0 && !s.live.videoId.is_empty() {
+        if e.kind is .Down { .. } && thread_hit(s, f, x, y) is .None {
+            s.profile.seeking = tail_position(thread_of(f, s.profile), x, y, 14.0) is .Some(_)
+        }
+        if s.profile.seeking {
+            if e.kind is .Cancel | .Leave { s.profile.seeking = false ; s.bend = .None ; return }
+            if tail_position(thread_of(f, s.profile), x, y, 10000.0) is .Some(at) {
+                s.bend = .Some((at, 0.0))
+                if e.kind is .Up { .. } {
+                    s.bend = .None ; s.profile.seeking = false
+                    seek(mut s, at.to_f64() * s.live.duration)
+                    pluck(mut s, at, 6.0)
+                }
+            }
+            return
+        }
+    }
+    let (dy, drag) = match e.kind {
+        .Wheel { dy, .. } => (dy, false)
+        .Down { .. } => {
+            s.keys = false
+            s.profile.down = .Some((x, y))
+            s.profile.dragging = false
+            s.profile.held = if depth is .Wall { s.profile.wall.to } else if depth is .Thread { s.profile.front.to } else { s.profile.scroll.to }
+            return
+        }
+        .Move => {
+            if !pointer_moved(s, e) { return }
+            s.profile.hover = depth is .Face && face_box(f).contains(x, y)
+            s.keys = false
+            if s.profile.down is .Some((sx, sy)) {
+                if std.f32.abs(sx - x) + std.f32.abs(sy - y) < 5.0 { return }
+                s.profile.dragging = true
+                (if depth is .Thread && std.f32.abs(x - sx) > std.f32.abs(y - sy) { x - sx } else { sy - y }, true)
+            } else {
+                let aim = profile_hit(s, x, y)
+                if s.profile.aim != aim && !s.profile.theme { choose_profile(mut s, aim) }
+                return
+            }
+        }
+        .Up { .. } => {
+            s.profile.down = .None
+            if s.profile.dragging { return }
+            if depth is .Face && face_box(f).contains(x, y) { enter_wall(mut s, x, y) }
+            else {
+                let aim = profile_hit(s, x, y)
+                choose_profile(mut s, aim)
+                if depth is .Thread && aim is .Track(i) && i != (s.profile.front.to + 0.5).to_u64() {
+                    go_to_day(mut s.profile, i)
+                } else { profile_press(mut s, aim) }
+            }
+            return
+        }
+        .Leave | .Cancel => {
+            s.profile.hover = false
+            if !s.keys { s.profile.aim = .None }
+            s.profile.down = .None
+            return
+        }
+        _ => return
+    }
+    s.keys = false
+    s.profile.aim = .None
+    s.profile.theme = false
+    s.profile.snap = 0.13
+    let base = s.profile.held
+    match depth {
+        .Face => if dy > 0.0 || drag { enter_wall(mut s, x, y) }
+        .Names => {
+            let to = (if drag { base } else { s.profile.scroll.to }) + dy
+            s.profile.scroll.to = std.f32.clamp(to, 0.0, s.profile.layout.end)
+        }
+        .Wall => {
+            let to = (if drag { base } else { s.profile.wall.to }) + dy
+            if to < -12.0 { let _ = profile_back(mut s) }
+            else { s.profile.wall.to = std.f32.clamp(to, 0.0, s.profile.layout.limit) }
+        }
+        .Thread => {
+            let to = if drag { base + dy / (if f.phone { 74.0 } else { 150.0 }) } else { s.profile.front.to + std.f32.clamp(dy / 110.0, -3.0, 3.0) }
+            s.profile.front.to = std.f32.clamp(to, 0.0, (s.rows.len() - 1).to_f32())
+        }
+    }
+}

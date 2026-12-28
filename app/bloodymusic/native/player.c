@@ -34,7 +34,7 @@ static struct {
 
 typedef struct {
     double position, duration;
-    int playing, ended;
+    int playing, ended, buffering;
     const char *error;
 } Status;
 
@@ -164,6 +164,7 @@ uint64_t bm_control(uint64_t action, uint64_t value) {
 
 uint64_t bm_player_poll(uint8_t *out, uint64_t cap) {
     if (!out || !opened) return 0;
+    now.buffering = !started;
     if (player) {
         for (Event *event; (event = mpv.wait_event(player, 0))->event_id != EVENT_NONE;) {
             // Until this song starts, the properties below still describe the previous one.
@@ -179,17 +180,21 @@ uint64_t bm_player_poll(uint8_t *out, uint64_t cap) {
         int seeking = 0;
         if (started && !now.ended && !*now.error) {
             mpv.get_property(player, "seeking", FORMAT_FLAG, &seeking);
-            if (!seeking && mpv.get_property(player, "time-pos", FORMAT_DOUBLE, &value) >= 0) now.position = fmax(0, value);
+            now.buffering = 0;
+            if (!seeking && mpv.get_property(player, "time-pos", FORMAT_DOUBLE, &value) >= 0) {
+                now.position = fmax(0, value);
+                if (wanted) mpv.get_property(player, "paused-for-cache", FORMAT_FLAG, &now.buffering);
+            } else if (!seeking) now.buffering = 1;
             if (mpv.get_property(player, "duration", FORMAT_DOUBLE, &value) >= 0) now.duration = value;
         }
     }
     now.playing = wanted && !now.ended && !*now.error;
     if (fabs(now.position - last.position) < 0.25 && now.duration == last.duration && now.playing == last.playing &&
-        now.ended == last.ended && now.error == last.error) return 0;
+        now.ended == last.ended && now.buffering == last.buffering && now.error == last.error) return 0;
     int n = snprintf((char *)out, cap,
-        "{\"position\":%llu,\"duration\":%llu,\"playing\":%s,\"ended\":%s,\"error\":\"%s\"}",
+        "{\"position\":%llu,\"duration\":%llu,\"playing\":%s,\"ended\":%s,\"buffering\":%s,\"error\":\"%s\"}",
         (unsigned long long)(now.position * 1000), (unsigned long long)(now.duration * 1000),
-        now.playing ? "true" : "false", now.ended ? "true" : "false", now.error);
+        now.playing ? "true" : "false", now.ended ? "true" : "false", now.buffering ? "true" : "false", now.error);
     if (n < 0 || (uint64_t)n >= cap) return 0;
     last = now;
     return n;

@@ -133,6 +133,7 @@ function item(node, page) {
   return {
     title, subtitle: describe(destination.kind, parts), kind: destination.kind,
     cover: cover(row.thumbnail || row.thumbnailRenderer) || page?.cover || "", url: destination.url,
+    ...(destination.kind === "track" && page?.album && { album: page.album }),
     ...(time && { time }), ...(liked && { liked }), ...(isPinned(row) && { pinned: true }),
   };
 }
@@ -198,8 +199,9 @@ const nextToken = (node, items) => node.continuations?.[0]?.nextContinuationData
   || items.at(-1)?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
 
 // The token for the next batch of songs in a playlist, or of shelves on any other page.
-function continuation(roots) {
-  for (const shelf of ["musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "appendContinuationItemsAction"]
+function continuation(roots, view) {
+  for (const shelf of ["musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "appendContinuationItemsAction",
+    ...(view === "history" ? ["musicShelfRenderer", "musicShelfContinuation"] : [])]
     .flatMap(key => collect(roots, key))) {
     const token = nextToken(shelf, list(shelf.contents || shelf.continuationItems));
     if (typeof token === "string" && token.length <= 16384) return token;
@@ -226,13 +228,14 @@ export function browse(json, view = "home") {
       .filter(run => collection(run?.navigationEndpoint)?.kind === "artist").map(text => text.text);
     page.artist = text(header?.straplineTextOne) || artists.join(", ");
     page.cover = art;
+    page.album = text(header?.title);
   }
   let shelves = readShelves(roots, page);
   if (view === "library") {
     const cards = unique(shelves.flatMap(shelf => shelf.cards), value => value.url);
     shelves = cards.length ? [{ name: heading, cards }] : [];
   }
-  return { heading, art, shelves, continuation: continuation(roots) };
+  return { heading, art, shelves, continuation: continuation(roots, view) };
 }
 
 /** Search results in one list, best match first. */

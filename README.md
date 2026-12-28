@@ -21,13 +21,15 @@ You need Google Chrome, Microsoft Edge, Brave or Chromium for this step.
 1. Choose **Sign in** in Bloody Music. A browser window opens with its own profile, separate from the one you normally use.
 2. Sign in to YouTube Music with your Google account. The window closes by itself and your music appears in the app.
 
-Your login is saved on this device, so the next launch goes straight to your music. If Google ends the session, the app asks you to sign in again. Your picture at the bottom right opens your account, where **Sign out** deletes the saved login and the browser profile from this device.
+Your login is saved on this device, so the next launch goes straight to your music. If Google ends the session, the app asks you to sign in again. Your picture at the bottom right opens your profile, where **Sign out** deletes the saved login and the browser profile from this device. Press the picture again to see your history as a wall of covers, or choose a day to follow its songs along the red line (Right, then Enter from a song).
 
 ## Use it
 
 Once signed in, start typing to search, or paste a YouTube Music link. Move with the arrow keys, press Enter to open or play, and Esc to go back. Right-click a song, or press the right arrow on it, for its actions. Press Tab to go from the list to the lyrics and to what plays next. Drag the line at the bottom to seek.
 
-Press `?` for every key. The theme follows your system until you choose one on your account page. Lyrics depend on what YouTube Music has for the song.
+Use media keys or your system's playback controls to see and control the current song, even when the window is hidden. On Linux this uses MPRIS on the session bus.
+
+Press `?` for every key. The theme follows your system until you choose one on your profile. Lyrics depend on what YouTube Music has for the song.
 
 ### How it works
 
@@ -35,7 +37,7 @@ Google sign-in happens in an ordinary browser window that nothing controls. When
 
 A small Node.js helper runs next to the app. It asks YouTube Music for your pages with the same web endpoints that music.youtube.com uses, and keeps recent pages in memory. The app and the helper talk only on this device, with a new random key for each launch.
 
-To play a song, the helper looks up its audio stream as a guest, without your account, and passes it to the app's player. Songs you play here don't appear in your YouTube Music history. Songs with an age limit and songs that need a Premium account can't be played. Audio stays in memory and isn't saved to disk.
+To play a song, the helper looks up its audio stream as a guest, without your account, and passes it to the app's player. After five seconds of playback, the app asks YouTube Music to add the song to your history. Open **History** on Home to see recent plays across devices. Songs with an age limit and songs that need a Premium account can't be played. Audio stays in memory and isn't saved to disk.
 
 This is an unofficial client. It depends on endpoints that YouTube doesn't document and can break when they change. [YouTube's terms](https://www.youtube.com/static?template=terms) restrict automated access and playback outside YouTube's own players, so using it is at your own risk.
 
@@ -78,7 +80,7 @@ Install the development packages, a Vulkan driver and fonts. On Ubuntu 24.04, ru
 ```sh
 sudo apt install clang-19 lld-19 libwayland-dev libxcb1-dev libxcb-randr0-dev \
   libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-  mesa-vulkan-drivers fonts-noto-cjk libmpv2 unzip xdg-utils
+  mesa-vulkan-drivers fonts-noto-cjk fonts-noto-color-emoji libmpv2 unzip xdg-utils
 ```
 
 Download [wgpu-linux-x86_64-release.zip](https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip). The setup script verifies the archive and installs the renderer and compiler wrapper under `~/.local/share/bloodymusic`.

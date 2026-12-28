@@ -42,7 +42,7 @@ fn takes_key(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.opt || mods.ctrl { return false }
     if searching(s) && !s.field.value.is_empty() && !mods.shift {
         match key {
-            .Backspace | .Space | .Left | .Home | .End => return false
+            .Backspace | .Space | .Left => return false
             .Right => if mods.cmd || s.field.selection.anchor != s.field.value.len || s.field.selection.caret != s.field.value.len { return false }
             _ => ()
         }
@@ -72,7 +72,7 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
             .Char { ch } => {
                 if ch == 's' { s.live.shuffle = !s.live.shuffle ; send(mut s, "shuffle") }
                 else if ch == 'r' { send(mut s, "repeat") }
-                else if ch == ',' { if !s.live.account.is_empty() { open_account(mut s) } }
+                else if ch == ',' { if in_profile(s) { back(mut s, mut cmds) } else if !s.live.account.is_empty() { open_account(mut s) } }
                 else if s.gate is .In {
                     open_find(mut s, "", mut cmds)
                     s.field.select_all()
@@ -95,6 +95,7 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
             _ => ()
         }
     }
+    if in_profile(s) && profile_key(mut s, key) { return }
     if s.acting && s.sel is .Some(i) && i < listed(s).len() {
         let list = row_actions(s, listed(s)[i])
         let last = std.num.max(list.len(), 1) - 1
@@ -122,8 +123,10 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
             }
         }
         .Up | .Down | .PageUp | .PageDown | .Home | .End => {
-            let by: i64 = match key { .Up => -1, .Down => 1, .PageUp => -8, .PageDown => 8, .Home => -9999, _ => 9999 }
-            if lyrics { line_step(mut s, if by > 0 { 1 } else { -1 }, mut cmds) } else { walk(mut s, by, mut cmds) }
+            let page = std.num.max(1i64, (s.shown_h / row_height(s)).to_i64() - 2)
+            let end = listed(s).len().to_i64() + 1
+            let by: i64 = match key { .Up => -1, .Down => 1, .PageUp => -page, .PageDown => page, .Home => -end, _ => end }
+            if lyrics { line_step(mut s, key, by) } else { walk(mut s, by, mut cmds) }
         }
         .Right => {
             if typing && !untyped(s).is_empty() { complete(mut s, mut cmds) ; return }
@@ -133,15 +136,10 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
             match listed(s)[i].kind {
                 .Song => { s.acting = true ; s.action = .Some(0) ; s.actions.play() }
                 .Playlist | .Album | .Artist | .Podcast | .Page => press(mut s, i, mut cmds)
-                .Theme => set_theme(mut s, match s.theme { .System => .Dark, _ => .Light })
                 _ => ()
             }
         }
         .Left => {
-            if s.place is .Account && !s.open && s.sel is .Some(i) && i < s.rows.len() && s.rows[i].kind is .Theme && !(s.theme is .System) {
-                set_theme(mut s, if s.theme is .Light { .Dark } else { .System })
-                return
-            }
             back(mut s, mut cmds)
         }
         .Escape => back(mut s, mut cmds)
@@ -157,15 +155,22 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
 }
 
 /// Moves the song to the line above or below. Without times there is only the sheet to scroll.
-priv fn line_step(mut s: State, by: i64, mut cmds: ui.Cmds<Msg>) {
+priv fn line_step(mut s: State, key: ui.KeyIn, by: i64) {
     let n = s.live.lyrics.len()
     if n == 0 { return }
     if s.live.lyrics[0].at < 0 {
-        cmds.animate(root_id().child("lyrics").child("b").child("sheet"), .Scroll, std.f32.max(0.0, s.scrolled + by.to_f32() * 120.0), QUICK)
+        let page = std.f32.max(52.0, s.shown_h - 52.0)
+        s.sheet_move += match key {
+            .Home => -1_000_000.0
+            .End => 1_000_000.0
+            .PageDown => page
+            .PageUp => -page
+            _ => by.to_f32() * 52.0
+        }
         return
     }
     let now: i64 = if line_at(s.live.lyrics, s.live.position) is .Some(i) { i.to_i64() } else { -1 }
-    let to = std.num.clamp(now + by, 0, n.to_i64() - 1).to_u64()
+    let to = std.num.clamp(now + if by > 0 { 1 } else { -1 }, 0, n.to_i64() - 1).to_u64()
     seek(mut s, s.live.lyrics[to].at.to_f64() / 1000.0 + 0.01)
     pluck(mut s, spot(s), 7.0)
 }

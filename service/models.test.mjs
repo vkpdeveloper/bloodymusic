@@ -117,7 +117,7 @@ test("album tracks take the artist and artwork from the header", () => {
   } } }, "album");
   assert.equal(result.heading, "A LA SALA");
   assert.deepEqual(result.shelves, [{ name: "A LA SALA", cards: [{
-    title: "Track", subtitle: "Khruangbin", kind: "track", cover: art,
+    title: "Track", subtitle: "Khruangbin", album: "A LA SALA", kind: "track", cover: art,
     url: music + "/watch?v=video000001&list=OLAK5uy_album",
   }] }]);
 });

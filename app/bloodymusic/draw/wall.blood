@@ -1,0 +1,205 @@
+namespace bloodymusic
+
+@derive(Copy)
+struct Tile {
+    play: u64 = 0, main: bool = false
+    x: f32, y: f32, r: f32, s: f32, turn: f32
+    wash: ui.Color = ui.Color.clear()
+}
+
+priv fn distance(c: RGB, d: RGB) -> f32 {
+    1.6 * std.f32.abs(brightness(c) - brightness(d)) + 0.4 * (std.f32.abs(c.r - d.r) + std.f32.abs(c.g - d.g) + std.f32.abs(c.b - d.b))
+}
+
+// The GPU blends in linear light. Solve for a wash that brings the average
+// of this cover to the colour of this square of the photograph.
+priv fn wash(c: RGB, d: RGB) -> ui.Color {
+    let target = ui.Color.srgb(c.r.to_u8(), c.g.to_u8(), c.b.to_u8(), 1.0)
+    let source = ui.Color.srgb(d.r.to_u8(), d.g.to_u8(), d.b.to_u8(), 1.0)
+    let a: f32 = 0.52
+    for (t, u) in [(target.r, source.r), (target.g, source.g), (target.b, source.b)] {
+        if t != u { a = std.f32.max(a, if t > u { (t - u) / (1.0 - u) } else { (u - t) / u }) }
+    }
+    a = std.f32.min(a, 0.90)
+    ui.Color { r: unit((target.r - source.r * (1.0 - a)) / a), g: unit((target.g - source.g * (1.0 - a)) / a), b: unit((target.b - source.b * (1.0 - a)) / a), a }
+}
+
+fn mosaic(colors: Vec<RGB>, art: Vec<Swatch>, plays: Vec<Play>) -> Vec<Tile> {
+    let cells: Vec<Tile> = []
+    if plays.is_empty() { return cells }
+    let rng = std.rand.seeded(7)
+    let photo = colors.len() == 784
+    for i in 0u64..784 {
+        cells.push(Tile { x: (i % 28).to_f32() + 0.5, y: (i / 28).to_f32() + 0.5, r: rng.unit_f32(), s: rng.unit_f32(), turn: rng.unit_f32() - 0.5 })
+    }
+    // Each play owns one square. Only these grow to full covers on the wall.
+    let used = Vec.filled<u64>(plays.len(), 1)
+    for j in 0..plays.len() {
+        let color = art[plays[j].art].color
+        let best: f32 = 1e9
+        let index: u64 = 0
+        for i in 0..cells.len() {
+            if cells[i].main { continue }
+            let score = cells[i].r * 30.0 + if photo { distance(colors[i], color) } else { 0.0 }
+            if score < best { best = score ; index = i }
+        }
+        cells[index].main = true ; cells[index].play = j
+    }
+    let fair = 784.0 / plays.len().to_f32()
+    for i in 0..cells.len() {
+        if !cells[i].main {
+            let best: f32 = 1e9
+            for j in 0..plays.len() {
+                let slot = plays[j].art
+                if !art[slot].ready { continue }
+                let ratio = used[j].to_f32() / fair
+                let score = 7.0 * ratio * ratio + rng.unit_f32() * 24.0
+                if photo { score += distance(colors[i], art[slot].color) }
+                for n in [1u64, 27, 28, 29] { if i >= n && plays[cells[i - n].play].art == slot { score += 26.0 } }
+                if score < best { best = score ; cells[i].play = j }
+            }
+            used[cells[i].play] += 1
+        }
+        if photo { cells[i].wash = wash(colors[i], art[plays[cells[i].play].art].color) }
+    }
+    cells
+}
+
+priv fn smoother(t: f32) -> f32 {
+    let k = unit(t)
+    k * k * k * (k * (6.0 * k - 15.0) + 10.0)
+}
+
+@derive(Copy)
+struct FlyingTile { index: u64, box: ui.Rect, tint: f32, z: f32 }
+
+fn wall_images(mut fb: ui.engine.FrameBuffers, s: State, f: Frame) {
+    let a = s.profile
+    let b = face_box(f)
+    let cell = b.w / 28.0
+    let top = 100.0 * a.spread.x
+    let floor = f.h - FOOT
+    let clip = ui.Rect { x: 0.0, y: top, w: f.w, h: floor - top }
+    let list: Vec<FlyingTile> = []
+    let side = a.layout.tile
+    let mid = b.x + b.w / 2.0
+    for i in 0..s.atlas.tiles.len() {
+        let c = s.atlas.tiles[i]
+        let q = a.plays[c.play]
+        let dx = c.x - a.origin_x
+        let dy = c.y - a.origin_y
+        let dp = unit(std.f32.sqrt(dx * dx + dy * dy) / 26.6) * 0.72 + c.r * 0.28
+        let dn = (57.0 - c.x - c.y) / 56.0 * 0.7 + c.s * 0.3
+        let open = smoother(a.face.x * 1.9 - 0.9 * dn)
+        let k = smoother((a.spread.x * 1.9 - 0.9 * dp) * if c.main { 1.0 } else { 1.12 })
+        if !c.main && k >= 1.0 { continue }
+        let x = b.x + c.x * cell
+        let y = b.y + c.y * cell
+        let z = cell - if cell >= 18.0 { 1.5 } else { 1.0 }
+        let lift: f32 = 0.0
+        let tint = c.wash.a * (1.0 - k)
+        if a.lens.x > 0.002 && k < 0.02 {
+            let mx = x - s.mouse_x.get()
+            let my = y - s.mouse_y.get()
+            let near = unit(1.0 - (mx * mx + my * my) / 12100.0)
+            let lens = near * near * a.lens.x
+            x += mx * lens * 0.7 ; y += my * lens * 0.7
+            z *= 1.0 + lens * 0.7
+            tint *= 1.0 - lens * 0.96
+        }
+        if k > 0.0 {
+            let wy = q.y - a.wall.x + side / 2.0
+            let far = if k < 1.0 { std.f32.clamp(wy, -side * 1.5, floor + side) } else { wy }
+            let arc = std.f32.sin(PI * k)
+            x = mix(x, q.x + side / 2.0, k) + arc * c.turn * 36.0
+            y = mix(y, far, k) - arc * (30.0 + 24.0 * c.r)
+            z = mix(z, if c.main { side * (1.0 + 0.07 * q.peek.x) } else { cell * 0.8 }, k)
+            lift = arc * if c.main { 0.34 } else { 0.14 + 0.3 * c.s }
+        }
+        if open < 1.0 {
+            let arc = std.f32.sin(PI * open)
+            let r = a.portrait
+            let inside = (c.x - 14.0) * (c.x - 14.0) + (c.y - 14.0) * (c.y - 14.0) < 196.0
+            x = mix(r.x + c.x * r.w / 28.0, x, open) - arc * 70.0 * (0.4 + c.r)
+            y = mix(r.y + c.y * r.w / 28.0, y, open) + arc * c.turn * 60.0
+            z = mix(if inside { r.w / 28.0 * 1.25 } else { 0.0 }, z, open)
+            if c.wash.a > 0.0 { tint = mix(1.0, tint, open) }
+            lift += arc * 0.22 * c.s
+        }
+        let scale = 1.0 / (1.0 - lift)
+        x = mid + (x - mid) * std.f32.sqrt(scale)
+        y = floor / 2.0 + (y - floor / 2.0) * std.f32.sqrt(scale)
+        z *= scale
+        if y - z > floor || y + z < top || z < 0.25 { continue }
+        list.push(FlyingTile { index: i, box: square(x, y, z), tint, z: if k > 0.6 && !c.main { lift - 1.0 } else { lift } })
+    }
+    if a.face.x < 1.0 || a.spread.x < 1.0 && a.spread.x > 0.0 {
+        list.sort_by_key(|t: FlyingTile| -> i64 { (t.z * 100000.0).to_i64() })
+    }
+    for t in list {
+        let c = s.atlas.tiles[t.index]
+        let index = a.plays[c.play].art
+        if t.tint < 0.995 { paint_art(mut fb, s.atlas, index, t.box, clip, 1.0) }
+        if t.tint > 0.002 {
+            let id = if s.atlas.swatches[index].ready && !s.atlas.sheets[(index - 1) / 64].id.is_none() { s.atlas.sheets[(index - 1) / 64].id } else { s.atlas.blank }
+            let im = ui.engine.image_inst(t.box, clip, id, 0, 1.0)
+            im.uv = std.simd.f32x4.from_array([0.0; 4])
+            im.tint = multiply(c.wash, t.tint)
+            fb.images.push(im)
+        }
+    }
+}
+
+fn multiply(c: ui.Color, a: f32) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([(c.r * a).to_f16(), (c.g * a).to_f16(), (c.b * a).to_f16(), a.to_f16()])
+}
+
+fn wall_view(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let a = s.profile
+    let b = face_box(f)
+    let k = unit(1.0 - a.spread.x * 3.0) * unit(a.face.x * 2.0 - 1.0)
+    if k > 0.0 {
+        let w = if f.phone { f.w - 2.0 * f.g } else { b.x - f.g * 2.0 }
+        let y = b.y + b.w + if f.phone { 8.0 } else { -100.0 }
+        at(mut v, "who", f.g, 94.0, w, 24.0, ui.Style { opacity: clear(p, k) }) { v =>
+            music_words(mut v, s, "w", s.live.handle, w, 24.0, type_of(17.0, REGULAR, p.dim))
+        }
+        at(mut v, "history", f.g - 24.0 * (1.0 - k), y, w, 48.0, ui.Style { opacity: clear(p, k) }) { v =>
+            v.on_click(.Profile(.Photo))
+            words(mut v, "w", "History", w, 48.0, type_of(f.name, TITLE, if v.hover_within(v.scope_id()) { p.text } else { row_ink(p, false).text }))
+        }
+        at(mut v, "opts", 0.0, y + 46.0, w + f.g, 44.0, ui.Style {}) { v =>
+            settings(mut v, s, frame_of(f.g + 194.0, f.h, false), p, 0.0, k, false)
+        }
+    }
+    let alpha = unit(a.spread.x * 2.4 - 1.4) * unit(a.face.x * 3.0 - 2.0)
+    if alpha <= 0.0 { return }
+    for d in 0..a.days.len() {
+        let day = a.days[d]
+        let y = day.y - a.wall.x
+        if !f.phone {
+            if d + 1 < a.days.len() && a.days[d + 1].y - a.wall.x < 136.0 { continue }
+            y = std.f32.max(108.0, y - 4.0)
+        }
+        if y < 92.0 || y > f.h - FOOT - 24.0 { continue }
+        let w: f32 = if f.phone { 270.0 } else { 198.0 }
+        at(mut v, "date$d", f.g, y, w, 24.0, ui.Style { opacity: clear(p, alpha) }) { v =>
+            music_words(mut v, s, "w", day.label, w, 24.0, type_of(17.0, MEDIUM, row_ink(p, false).text))
+        }
+    }
+    if marked(s) is .Some(i) {
+        let q = a.plays[i]
+        let y = q.y - a.wall.x + a.layout.tile / 2.0
+        if y > 100.0 && y < f.h - FOOT { at(mut v, "played", q.x - 16.0, y - 3.0, 6.0, 6.0, ui.Style { corners: .Circle, bg: .Some(p.red), opacity: alpha }) { _v => } }
+    }
+    if a.aim is .Track(i) && a.spread.x > 0.96 {
+        let q = a.plays[i]
+        let w = std.f32.min(380.0, f.w - 2.0 * f.g)
+        let y = q.y + a.layout.tile * 1.035 + 2.0 - a.wall.x
+        if y < 100.0 || y > f.h - FOOT - 20.0 { return }
+        let label = "${s.rows[i].name}   ${s.rows[i].note}"
+        at(mut v, "label", std.f32.min(q.x, f.w - f.g - w), y, w, 20.0, ui.Style {}) { v =>
+            music_words(mut v, s, "w", label, w, 20.0, type_of(14.0, face_for(label, MEDIUM), p.text))
+        }
+    }
+}

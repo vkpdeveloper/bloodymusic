@@ -6,7 +6,6 @@ const MEDIUM: u8 = 18
 const LYRICS: u8 = 19
 const JAPANESE: u8 = 20
 
-const AT_ONCE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.001, bounce: 0.0 }, exit: motion.Spring { duration: 0.001, bounce: 0.0 } }
 const TOUCH: motion.Token = motion.Token { enter: motion.Spring { duration: 0.16, bounce: 0.0 }, exit: motion.Spring { duration: 0.16, bounce: 0.0 } }
 const QUICK: motion.Token = motion.Token { enter: motion.Spring { duration: 0.3, bounce: 0.0 }, exit: motion.Spring { duration: 0.3, bounce: 0.0 } }
 const SOFT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.52, bounce: 0.0 }, exit: motion.Spring { duration: 0.52, bounce: 0.0 } }

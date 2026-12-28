@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { desktop, encode, run } from "./server.mjs";
+import { CONNECTION } from "./stream.mjs";
 
 const cookie = name => ({ name, value: "synthetic", domain: ".youtube.com", path: "/", expires: -1 });
 const login = [cookie("SAPISID"), cookie("LOGIN_INFO")];
@@ -36,14 +37,14 @@ function fixture({ mode = "resume", remembered = false, session, cookies = login
     if (quit) throw new Error("App closed");
     return { action: "", value: "", ...f.commands.shift(), unread };
   }
-  async function transport(url, { method }) {
+  async function transport(url, { method, body }) {
     if (f.site === "offline") throw new TypeError("fetch failed");
-    if (method === "POST") return Response.json(await f.api(new URL(url).pathname.replace("/youtubei/v1", "")));
+    if (method === "POST") return Response.json(await f.api(new URL(url).pathname.replace("/youtubei/v1", ""), JSON.parse(body)));
     const signedIn = f.site === "in";
     return new Response(`ytcfg.set(${JSON.stringify({ LOGGED_IN: signedIn, SESSION_INDEX: "0", DATASYNC_ID: "user||" })});`);
   }
   f.browser = async () => "";
-  f.send = (action, value = "") => { f.commands.push({ action, value }); nudge(); };
+  f.send = (action, value = "", row = 0) => { f.commands.push({ action, value, row }); nudge(); };
   f.quit = () => { quit = true; nudge(); };
   f.until = async check => {
     for (let seen = 0; ; ) {
@@ -199,6 +200,26 @@ test("play commands never wait for the network", async () => {
   assert.ok(!f.events.includes("read"));
 });
 
+test("a lost connection stays on the song, one that cannot be played is skipped", async () => {
+  const f = fixture({ session: saved });
+  const id = n => String(n).repeat(11);
+  f.api = path => path === "/browse" ? { contents: [1, 2, 3].map(n => (
+    { musicTwoRowItemRenderer: { title: "Song " + n, navigationEndpoint: { watchEndpoint: { videoId: id(n) } } } })) } : {};
+  const running = f.start();
+  const { shelves: [{ cards }] } = await f.until(loaded);
+  f.send("open", cards[0].url, cards[0].row);
+  await f.until(update => update.videoId === id(1));
+  f.info = { error: CONNECTION };
+  f.send("failed", id(1));
+  await delay(30);
+  assert.equal(f.updates.at(-1).videoId, id(1));
+  f.info = { error: "This song isn't available." };
+  f.send("failed", id(1));
+  await f.until(update => update.videoId === id(2));
+  f.quit();
+  await running;
+});
+
 test("a result is sent at once although the app read the last update unnoticed", async () => {
   const f = fixture({ session: saved });
   const running = f.start();
@@ -274,4 +295,66 @@ test("only native loopback endpoints with per-launch credentials can be used", a
   });
   assert.equal(client.mode, "signin");
   assert.deepEqual(await client.sync("{}"), { action: "home", value: "", unread: true });
+});
+
+test("the server plays every row across shelves, batches and lists sharing a song", async t => {
+  const f = fixture({ session: saved });
+  const id = n => String(n).padStart(11, "0");
+  const row = n => ({ musicTwoRowItemRenderer: { title: "Song " + n, navigationEndpoint: { watchEndpoint: { videoId: id(n) } } } });
+  const album = { musicTwoRowItemRenderer: { title: "Record", navigationEndpoint: { browseEndpoint: { browseId: "MPREabc" } } } };
+  const group = (...contents) => ({ musicShelfRenderer: { contents } });
+  const batches = [];
+  f.api = (path, body) => {
+    if (body.browseId === "FEmusic_home") return { contents: [group(row(1), album, row(2)), group(album, row(3), row(2), row(4))] };
+    if (body.browseId === "VLleft") return { contents: [row(5), row(6), row(7)] };
+    if (body.browseId === "VLright") return { contents: [row(6), row(8), row(9)] };
+    if (body.browseId === "VLlong" || body.continuation) {
+      const from = Number(body.continuation || 0);
+      batches.push(from);
+      return { contents: [{ musicPlaylistShelfRenderer: {
+        contents: Array.from({ length: 25 }, (_, i) => row(100 + from + i)),
+        continuations: from < 175 ? [{ nextContinuationData: { continuation: String(from + 25) } }] : [],
+      } }] };
+    }
+    if (path === "/next") return { continuationContents: { playlistPanelContinuation: { contents: [
+      { playlistPanelVideoRenderer: { videoId: body.videoId, title: "Song " + Number(body.videoId), lengthText: "3:00" } },
+      { playlistPanelVideoRenderer: { videoId: id(999), title: "Unrelated" } },
+    ] } } };
+    return {};
+  };
+  const running = f.start();
+  t.after(async () => { f.quit(); await running; });
+  let serial = 0;
+  async function through(page, numbers) {
+    const first = page.shelves[0].cards.find(item => item.title === "Song " + numbers[0]);
+    f.send("open", first.url, first.row);
+    for (const [i, n] of numbers.entries()) {
+      serial++;
+      const playing = await f.until(data => data.playSerial === serial && data.duration === 180);
+      assert.equal(playing.videoId, id(n));
+      assert.ok(playing.queue.some(item => item.row === playing.playingRow && item.title === "Song " + n));
+      assert.equal(playing.canNext, i < numbers.length - 1);
+      if (playing.canNext) {
+        assert.equal(f.events.filter(event => event.startsWith("prepare ")).at(-1), "prepare " + id(numbers[i + 1]));
+        f.send("ended", playing.videoId, serial);
+      }
+    }
+    f.send("ended", id(numbers.at(-1)), serial);
+    f.send("repeat", "one");
+    assert.equal((await f.until(data => data.repeat === "one" && data.playSerial >= serial)).playSerial, serial);
+    f.send("repeat", "off");
+  }
+  const open = async (list, page) => {
+    f.send("open", "https://music.youtube.com/playlist?list=" + list);
+    return f.until(data => data.page === page && !data.loading);
+  };
+  await through(await f.until(loaded), [1, 2, 3, 2, 4]);
+  t.diagnostic("Mixed page: 1, 2, 3, 2, 4. All 5 in order, stopped.");
+  await through(await open("long", 2), Array.from({ length: 200 }, (_, i) => i + 100));
+  assert.deepEqual(batches, [0, 25, 50, 75, 100, 125, 150, 175]);
+  t.diagnostic("Long playlist: 100 through 299. All 200 in order, 8 batches of 25, stopped.");
+  await through(await open("left", 3), [5, 6, 7]);
+  await through(await open("right", 4), [6, 8, 9]);
+  assert.ok(!f.events.includes("prepare " + id(999)));
+  t.diagnostic("Shared song: 5, 6, 7 then 6, 8, 9. Both lists stopped. All 211 plays checked.");
 });

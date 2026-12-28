@@ -25,11 +25,11 @@ fn watch_video_id(url: str) -> str {
     move id
 }
 
-// A video has one queue slot, even if the link came from a different playlist.
-priv fn queue_index(items: Vec<Item>, id: str) -> u64 {
+// Use the exact occurrence for queue rows. Search results have only a video ID.
+priv fn queue_index(items: Vec<Item>, id: str, row: u64 = 0) -> u64 {
     if !id.is_empty() {
         for i in 0..items.len() {
-            if watch_video_id(items[i].url) == id { return i }
+            if (row == 0 || items[i].row == row) && watch_video_id(items[i].url) == id { return i }
         }
     }
     items.len()
@@ -46,10 +46,10 @@ priv fn current_item(live: Live) -> Item {
 
 fn queue_action(mut s: State, action: str, card: Card) -> bool {
     let n = s.live.queue.len()
-    let current = queue_index(s.live.queue, s.live.videoId)
+    let current = queue_index(s.live.queue, s.live.videoId, s.live.playingRow)
     let id = watch_video_id(card.url)
     if id.is_empty() { return false }
-    let index = queue_index(s.live.queue, id)
+    let index = queue_index(s.live.queue, id, card.row)
     match action {
         "remove" => {
             let _ = s.live.queue.remove(index) ?? return false
@@ -57,11 +57,11 @@ fn queue_action(mut s: State, action: str, card: Card) -> bool {
         }
         "add" | "nextInQueue" => {
             if action == "add" && index < n { return false }
-            if action == "nextInQueue" && id == s.live.videoId { return false }
+            if action == "nextInQueue" && index == current && current < n { return false }
             let item = if index < n {
                 s.live.queue.remove(index) ?? return false
             } else {
-                Item { title: card.name.clone(), subtitle: card.note.clone(), cover: card.cover.clone(), url: card.url.clone() }
+                Item { title: card.name.clone(), subtitle: card.note.clone(), cover: card.cover.clone(), url: card.url.clone(), row: card.row }
             }
             let target = if action == "nextInQueue" {
                 if current == n { 0u64 } else if index < current { current } else { current + 1 }

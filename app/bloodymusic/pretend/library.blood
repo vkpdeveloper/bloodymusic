@@ -106,6 +106,7 @@ priv fn fake_people() -> Vec<Item> {
 
 priv fn fake_page(url: str) -> Vec<LiveShelf> {
     let people = fake_people()
+    if url == HISTORY_URL { return [fake_shelf("Today", [0, 2, 5, 8]), fake_shelf("Yesterday", [6, 4, 1, 9, 11, 13, 15, 14])] }
     if url == HOME_URL {
         return [fake_shelf("Listen again", [0, 2, 6, 9, 5]), LiveShelf { name: "Mixed for you", cards: [fake_playlists()[i].clone() for i in [1u64, 3, 5]] },
             fake_shelf("Quick picks", [12, 15, 55, 56, 57, 58, 3, 10, 7, 1]), LiveShelf { name: "New albums", cards: [people[i].clone() for i in 16u64..22] }]
@@ -151,6 +152,7 @@ fn pretend() -> State {
         videoId: watch_video_id(fake_url(2)), title: "Copper Skies", artist: "The Red Hours", cover: "${COVER}c14", duration: 187.0, position: 9.0,
     })
     s.from = "https://music.youtube.com/playlist?list=LM"
+    s.live.playingFrom = s.from.clone()
     s.past = ["Vela", "Red hours", "Midnight on Marine Drive"]
     s
 }
@@ -176,17 +178,18 @@ fn respond(mut s: State) {
         let value = command.value
         let now = queue_index(live.queue, live.videoId)
         match command.action {
-            "open" => {
+            "open" | "jump" | "radio" => {
                 if watch_video_id(value).is_empty() {
                     live.page = s.page_target
                     live.loading = false
                     live.shelves = fake_page(value)
-                    live.view = if value.contains("channel/") { "artist" } else { "playlist" }
+                    live.view = if value == HISTORY_URL { "history" } else if value.contains("channel/") { "artist" } else { "playlist" }
                 } else {
                     let id = watch_video_id(value)
+                    if command.action != "jump" { live.playingFrom = if command.action == "open" { s.url.clone() } else { "" } }
                     let near: Vec<Item> = []
                     for shelf in s.live.shelves { for item in shelf.cards { if item.kind == "track" { near.push(item.clone()) } } }
-                    if queue_index(near, id) < near.len() { live.queue = move near } else if queue_index(live.queue, id) == live.queue.len() {
+                    if command.action == "open" && queue_index(near, id) < near.len() { live.queue = move near } else if queue_index(live.queue, id) == live.queue.len() {
                         live.queue = [fake_item(n) for n in 0..fake_songs().len() if fake_url(n) == value]
                     }
                     let i = queue_index(live.queue, id)
@@ -194,6 +197,7 @@ fn respond(mut s: State) {
                 }
             }
             "play" => {
+                live.playingFrom = value.clone()
                 live.queue = fake_page(value)[0].cards.clone()
                 live.queue.retain(|item: Item| -> bool { item.kind == "track" })
                 if !live.queue.is_empty() { fake_start(mut live, 0) }
@@ -219,4 +223,29 @@ fn respond(mut s: State) {
         }
         apply_live(mut s, move live)
     }
+}
+
+fn pretend_history(count: u64, scripts: bool) -> Vec<LiveShelf> {
+    let names = ["Today", "Yesterday", "26 December", "25 December", "24 December", "23 December", "22 December", "21 December", "20 December", "19 December", "18 December", "17 December", "16 December", "15 December"]
+    let ids = [2u64, 10, 27, 5, 0, 46, 23, 2, 39, 12, 4, 0, 2, 16, 9, 20, 36, 29, 2, 31, 7, 15, 45, 46, 47, 10, 55, 1, 27, 26, 49, 48, 34, 41, 28, 5, 19, 12, 18, 10, 17, 0, 23, 22, 6, 2, 11, 44, 8, 0, 13, 37, 38, 39, 5, 3, 32, 33, 6, 0, 1, 27, 14, 16, 17, 10, 2, 7, 30, 5, 25, 24, 35]
+    let lengths = [6u64, 5, 6, 4, 5, 4, 6, 5, 5, 4, 5, 7, 4, 7]
+    let titles = ["रात की धुन", "Ночной свет", "ગુજરાતી ગીતો", "மாலை இசை", "Moon 🎵 🌙", "ليلة جميلة", "夜のドライブ", "An extraordinarilylongtitlewithoutanyspacesinsideit"]
+    let shelves: Vec<LiveShelf> = []
+    let n: u64 = 0
+    for d in 0..names.len() {
+        if n >= count { break }
+        let day = LiveShelf { name: names[d].clone() }
+        let many = count > ids.len()
+        let length = if many { (count + 13) / 14 } else if count == 3 { 2 } else { lengths[d] }
+        for j in 0..length {
+            if n >= count { break }
+            let item = fake_item(if many { (j + d * 7) % 55 } else { ids[n] })
+            if many { item.url = if n < 100 { fake_url(n) } else { "https://music.youtube.com/watch?v=pretend${n}x" } }
+            if scripts && n < titles.len() { item.title = titles[n].clone() }
+            day.cards.push(move item)
+            n += 1
+        }
+        shelves.push(move day)
+    }
+    shelves
 }

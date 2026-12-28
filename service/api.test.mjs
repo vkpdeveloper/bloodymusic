@@ -193,3 +193,230 @@ test("a lost connection is retried until the page loads, other failures are show
   assert.match(catalog.snapshot().error, /Could not load this page/);
   assert.equal(catalog.snapshot().loading, false);
 });
+
+test("History is fresh, groups days, merges recent plays by video and queues from the chosen row", async () => {
+  const day = (title, ...songs) => ({ musicShelfRenderer: { title, contents: answer(...songs).contents } });
+  const reports = [];
+  let visits = 0;
+  const catalog = openCatalog({
+    async request(path, body = {}) {
+      if (body.browseId === "FEmusic_home") return answer("First", "Second");
+      if (body.browseId === "FEmusic_history") {
+        visits++;
+        const contents = [day("Today", ...visits < 3 ? ["Third"] : ["Second", "First", "Third"])];
+        if (visits === 1) contents.push(day("Yesterday", "First"));
+        return { contents: { sectionListRenderer: { contents, continuations: next("older") } } };
+      }
+      if (body.continuation === "older") {
+        return { continuationContents: { sectionListContinuation: { contents: [
+          day("Today", "Fourth"), day("Yesterday", "Fifth", "Sixth"),
+        ] } } };
+      }
+      return {};
+    },
+    async reportPlay(id) { reports.push(id); throw new Error("Offline"); },
+  });
+  await settle();
+  const days = () => catalog.snapshot().shelves.map(shelf => [shelf.name, ...shelf.cards.map(card => card.title)]);
+  const [first, second] = catalog.snapshot().shelves[0].cards;
+  catalog.command("open", first.url);
+  catalog.command("listening", "First000000");
+  catalog.command("warm", site + "/history");
+  assert.equal(visits, 0);
+  catalog.command("open", site + "/history");
+  assert.deepEqual(days(), [["Today", "First"]]);
+  assert.deepEqual(reports, []);
+  await settle();
+  assert.deepEqual(days(), [["Today", "First", "Third"], ["Yesterday", "First"]]);
+  catalog.command("played", "First000000");
+  catalog.command("home");
+  await settle();
+  catalog.command("open", second.url);
+  catalog.command("listening", "Second00000");
+  catalog.command("open", site + "/history");
+  await settle();
+  assert.deepEqual(days(), [["Today", "Second", "First", "Third"]]);
+  catalog.command("abandoned", "Second00000");
+  assert.deepEqual(days(), [["Today", "First", "Third"]]);
+  catalog.command("listening", "Second00000");
+  catalog.command("played", "Second00000");
+  catalog.command("open", site + "/history");
+  await settle();
+  assert.equal(visits, 3);
+  assert.deepEqual(reports, ["First000000", "Second00000"]);
+  assert.equal(catalog.snapshot().error, "");
+  assert.deepEqual(days(), [["Today", "Second", "First", "Third"]]);
+  catalog.command("more");
+  await settle();
+  assert.deepEqual(days(), [["Today", "Second", "First", "Third", "Fourth"], ["Yesterday", "Fifth", "Sixth"]]);
+  const url = catalog.snapshot().shelves[0].cards[2].url;
+  assert.ok(catalog.command("open", url));
+  assert.deepEqual(catalog.snapshot().queue.map(item => item.title), ["Second", "First", "Third", "Fourth", "Fifth", "Sixth"]);
+  catalog.command("next");
+  assert.equal(catalog.snapshot().title, "Fourth");
+  catalog.close();
+});
+
+const playlist = name => site + "/playlist?list=" + name;
+const titles = catalog => catalog.snapshot().queue.map(card => card.title);
+const listAnswer = (titles, token) => ({ contents: [{ musicPlaylistShelfRenderer: {
+  contents: answer(...titles).contents, continuations: next(token),
+} }] });
+
+test("Back can play a saved row before the new page answers, even with a shared song", async () => {
+  const { catalog } = app({ answer: (_, body) => {
+    if (body.browseId === "FEmusic_home") return answer("A", "Shared", "C");
+    if (body.browseId === "VLother") return answer("Shared", "D");
+  } });
+  await settle();
+  const shared = catalog.snapshot().shelves[0].cards[1];
+  catalog.command("open", playlist("other"));
+  await settle();
+  catalog.command("open", shared.url);
+  assert.deepEqual(titles(catalog), ["Shared", "D"]);
+  catalog.command("home");
+  catalog.command("open", shared.url, shared.row);
+  assert.equal(catalog.upcoming(), "C0000000000");
+  await settle();
+  assert.deepEqual(titles(catalog), ["A", "Shared", "C"]);
+  assert.equal(catalog.snapshot().playingFrom, site + "/");
+  catalog.command("previous");
+  assert.equal(catalog.snapshot().title, "A");
+});
+
+test("an unfinished batch resumes a waiting end after navigation, before repeat or an appended song", async () => {
+  const late = Promise.withResolvers();
+  const { catalog } = app({ answer: (_, body) => {
+    if (body.browseId === "VLlong") return listAnswer(["One", "Two"], "more");
+    if (body.continuation === "more") return late.promise;
+  } });
+  catalog.command("play", playlist("long"));
+  await settle();
+  catalog.command("find", "other");
+  catalog.command("open", site + "/charts");
+  await settle();
+  catalog.command("add", site + "/watch?v=sample00001");
+  catalog.command("repeat", "all");
+  catalog.command("next");
+  catalog.command("ended");
+  assert.equal(catalog.snapshot().title, "Two");
+  late.resolve(listAnswer(["Three"]));
+  await settle();
+  assert.equal(catalog.snapshot().title, "Three");
+  assert.deepEqual(titles(catalog), ["One", "Two", "Three", "Example"]);
+  assert.equal(catalog.upcoming(), "sample00001");
+});
+
+test("scroll and autoplay share a single continuation and late answers cannot change another queue", async () => {
+  const late = Promise.withResolvers();
+  const { catalog, calls } = app({ answer: (_, body) => {
+    if (body.browseId === "VLslow") return listAnswer(["A"], "slow");
+    if (body.continuation === "slow") return late.promise;
+    if (body.browseId === "VLfast") return answer("A", "B");
+  } });
+  catalog.command("open", playlist("slow"));
+  await settle();
+  catalog.command("open", catalog.snapshot().shelves[0].cards[0].url);
+  catalog.command("more");
+  catalog.command("ended");
+  catalog.command("play", playlist("fast"));
+  await settle();
+  late.resolve(answer("C"));
+  await settle();
+  assert.equal(calls.filter(call => call.body.continuation === "slow").length, 1);
+  assert.deepEqual(titles(catalog), ["A", "B"]);
+  assert.equal(catalog.snapshot().playingFrom, playlist("fast"));
+});
+
+test("a thousand songs stay playable with a small update around the selected occurrence", async () => {
+  const songs = Array.from({ length: 1200 }, (_, i) => "S" + String(i).padStart(4, "0"));
+  const { catalog } = app({ answer: (_, body) => body.browseId === "VLbig" && listAnswer(songs) });
+  catalog.command("open", playlist("big"));
+  await settle();
+  assert.ok(catalog.snapshot().more);
+  for (let i = 200; i <= 1000; i += 200) catalog.command("more", String(i));
+  const last = catalog.snapshot().shelves[0].cards.at(-2);
+  assert.equal(last.title, "S1198");
+  catalog.command("open", last.url, last.row);
+  assert.equal(catalog.snapshot().title, "S1198");
+  assert.ok(titles(catalog).length <= 80 && titles(catalog).includes("S1198"));
+  catalog.command("ended");
+  assert.equal(catalog.snapshot().title, "S1199");
+  assert.equal(catalog.command("ended"), false);
+  catalog.command("repeat", "all");
+  catalog.command("ended");
+  assert.equal(catalog.snapshot().title, "S0000");
+});
+
+test("scrolling at exactly 200 can fetch a new batch and join it to the page and queue", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => "A" + String(i).padStart(3, "0"));
+  const { catalog } = app({ answer: (_, body) => {
+    if (body.browseId === "VLscroll") return listAnswer(first, "second");
+    if (body.continuation === "second") return listAnswer(first, "third");
+    if (body.continuation === "third") return listAnswer(["Last"]);
+  } });
+  catalog.command("open", playlist("scroll"));
+  await settle();
+  const cards = catalog.snapshot().shelves[0].cards;
+  catalog.command("open", cards[0].url, cards[0].row);
+  catalog.command("more", "200");
+  await settle();
+  const snapshot = catalog.snapshot();
+  assert.equal(snapshot.offset, 200);
+  assert.equal(snapshot.join, true);
+  assert.equal(snapshot.shelves[0].cards[0].title, "Last");
+  catalog.command("jump", cards[199].url, cards[199].row);
+  assert.equal(catalog.upcoming(), "Last0000000");
+});
+
+test("playing a page name continues through an opening group with no songs", async () => {
+  const { catalog } = app({ answer: (_, body) => {
+    if (body.browseId === "FEmusic_charts") return listAnswer([], "songs");
+    if (body.continuation === "songs") return answer("Start", "Next");
+  } });
+  catalog.command("play", site + "/charts");
+  await settle();
+  assert.deepEqual(titles(catalog), ["Start", "Next"]);
+});
+
+test("a recent History row can start while the page is loading and keep its order after leaving", async () => {
+  const late = Promise.withResolvers();
+  const { catalog } = app({ answer: (_, body) => body.browseId === "FEmusic_history" && late.promise });
+  await settle();
+  catalog.command("open", catalog.snapshot().shelves[0].cards[0].url);
+  catalog.command("played", "sample00001");
+  catalog.command("open", site + "/history");
+  const recent = catalog.snapshot().shelves[0].cards[0];
+  catalog.command("open", recent.url, recent.row);
+  catalog.command("ended");
+  catalog.command("home");
+  late.resolve(answer("Other", "Older"));
+  await settle();
+  assert.deepEqual(titles(catalog), ["Example", "Other", "Older"]);
+  assert.equal(catalog.snapshot().title, "Other");
+});
+
+test("a row pressed as its History preview becomes permanent still plays History, never radio", async () => {
+  const { catalog } = app({ answer: (_, body) => body.browseId === "FEmusic_history" && answer("Other", "Older") });
+  await settle();
+  catalog.command("open", catalog.snapshot().shelves[0].cards[0].url);
+  catalog.command("listening", "sample00001");
+  catalog.command("open", site + "/history");
+  await settle();
+  const recent = catalog.snapshot().shelves[0].cards[0];
+  catalog.command("played", "sample00001");
+  catalog.command("open", recent.url, recent.row);
+  assert.deepEqual(titles(catalog), ["Example", "Other", "Older"]);
+});
+
+test("a row from Back or a local search can still be put next before the helper's page changes", async () => {
+  const { catalog } = app({ answer: (_, body) => body.browseId === "FEmusic_home" && answer("One", "Two") });
+  await settle();
+  const second = catalog.snapshot().shelves[0].cards[1];
+  catalog.command("play", playlist("other"));
+  catalog.command("open", site + "/charts");
+  await settle();
+  catalog.command("home");
+  assert.ok(catalog.command("nextInQueue", second.url, second.row));
+  assert.equal(catalog.upcoming(), "Two00000000");
+});

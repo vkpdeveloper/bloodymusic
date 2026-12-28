@@ -2,9 +2,10 @@ namespace bloodymusic
 
 const ASSETS: str = "app/bloodymusic"
 
-fn load_fonts(mut sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+fn load_fonts(mut sh: ui.Window) -> bool needs { Desktop, ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     for (slot, file, weight) in [(TITLE, "display", 1u8), (REGULAR, "regular", 0), (MEDIUM, "medium", 1), (LYRICS, "lyrics", 2)] {
         let path = std.sys.Fs.resolve("$ASSETS/fonts/google-sans-$file.ttf") catch { std.sys.IoError { .. } => "$ASSETS/fonts/google-sans-$file.ttf" }
+        if slot == TITLE && std.os.macos() { Desktop.display_font(path) }
         if !sh.font(slot, path, weight) {
             std.sys.Stdio.eprintln("Could not load the $file font. Run Bloody Music from the repository root.")
             return false
@@ -29,7 +30,21 @@ pub fn main() -> u8 {
         let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
         defer scene.close()
         scene.prefer(if s.calm { .Reduced } else { .Full })
-        run_window(mut sh, mut scene, mut s)
+        provide { std.tasks.PoolTasks } {
+            let jobs = std.sync.Channel.new<Decode>(8)
+            let results = std.sync.Channel.new<Decoded>(8)
+            let code = scope {
+                let worker = fork { decode_loop(jobs, results) }
+                let result = run_window(mut sh, mut scene, mut s, jobs, results)
+                jobs.close()
+                results.close()
+                std.tasks.Task.join_ok(move worker)
+                result
+            }
+            std.sync.Channel.release(move jobs)
+            std.sync.Channel.release(move results)
+            code
+        }
         0
     }
 }

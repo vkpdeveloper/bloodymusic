@@ -100,3 +100,111 @@ test "only valid songs reach the player, and only once the helper can serve them
     player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 2, videoId: "../../other" })
     assert player.opened == "aaaaaaaaaaa" && player.calls.is_empty()
 }
+
+test "remote play and pause are distinct even in the same input batch" {
+    let player = test_player()
+    let _ = sent(mut player, "open", SONG_A)
+    let s = State { gate: .In }
+    s.live.videoId = player.opened.clone()
+    s.live.position = 12.0
+    s.live.duration = 60.0
+    for action in [1u64, 2, 2, 1, 1, 6, 7, 5, 4, 8, 9] { media_command(mut s, action, 30) }
+    for cmd in s.pending { let _ = player_command(mut player, cmd) }
+    assert player.calls == [PlayerCall.Play(0), PlayerCall.Pause, PlayerCall.Resume, PlayerCall.Seek(30), PlayerCall.Volume(30), PlayerCall.Seek(0)]
+    assert s.pending[8].action == "next" && s.pending[9].value == "on"
+    assert s.pending[10].action == "repeat" && s.pending[10].value == "off"
+    assert sent(mut player, "stop") && player.event.ended && !player.event.playing
+    assert sent(mut player, "pause") && player.event.ended
+    assert sent(mut player, "resume") && player.calls == [PlayerCall.Play(0)]
+}
+
+test "the desktop follows the opened song, ignores late artwork and clears at sign-out" {
+    let s = State { gate: .In }
+    let player = test_player()
+    let _ = sent(mut player, "open", SONG_A)
+    s.live = Live { videoId: player.opened.clone(), title: "First", album: "Record", cover: "first" }
+    let _ = s.covers.insert("first", Cover { bytes: [1], serial: 1 })
+    assert media_info(player, s).status == 3
+    player_event(mut player, mut s, PlayerEvent { playing: true })
+    let first = media_info(player, s)
+    assert first.status == 1 && first.art == 1 && first.album == "Record"
+    player.event.position = 9000
+    assert media_info(player, s) == first
+    let _ = sent(mut player, "open", SONG_B)
+    assert media_info(player, s).title.is_empty() && media_info(player, s).art == 0
+    s.live = Live { videoId: player.opened.clone(), title: "Second", cover: "second" }
+    let _ = s.covers.insert("first", Cover { bytes: [2], serial: 2 })
+    assert media_info(player, s).title == "Second" && media_info(player, s).art == 0
+    let _ = s.covers.insert("second", Cover { bytes: [3], serial: 3 })
+    assert media_info(player, s).art == 3
+    player.event = PlayerEvent { ended: true }
+    assert media_info(player, s).status == 0
+    player.event = PlayerEvent { error: "Failed" }
+    assert media_info(player, s).status == 0
+    apply_live(mut s, Live { session: "expired" })
+    assert media_info(player, s) == Media {}
+    media_command(mut s, 1, 0)
+    assert s.pending.is_empty()
+}
+
+test "only heard time counts, once per play, across pauses, seeks, skips and repeat" {
+    let player = test_player()
+    let s = State { gate: .In }
+    let _ = sent(mut player, "open", SONG_A)
+    player_event(mut player, mut s, PlayerEvent { playing: true, buffering: true, position: 6000 })
+    player_event(mut player, mut s, PlayerEvent { error: "Failed" })
+    assert s.pending.len() == 1 && s.pending[0].action == "failed"
+    s.pending.clear()
+    let _ = sent(mut player, "open", SONG_B)
+    for i in 0u64..5 { player_event(mut player, mut s, PlayerEvent { playing: true, position: 250 * i }) }
+    assert s.pending.len() == 1 && s.pending[0].action == "listening"
+    let _ = sent(mut player, "open", SONG_A)
+    for i in 0u64..17 { player_event(mut player, mut s, PlayerEvent { playing: true, position: 250 * i }) }
+    player_event(mut player, mut s, PlayerEvent { position: 4000 })
+    assert sent(mut player, "seek", "95")
+    for i in 0u64..4 { player_event(mut player, mut s, PlayerEvent { playing: true, position: 95000 + 250 * i }) }
+    assert !s.pending.any(|c: Command| -> bool { c.action == "played" })
+    player_event(mut player, mut s, PlayerEvent { playing: true, position: 96000 })
+    assert s.pending.len() == 3 && s.pending[2].action == "played" && s.pending[2].value == "aaaaaaaaaaa"
+    assert sent(mut player, "seek", "0")
+    for i in 0u64..24 { player_event(mut player, mut s, PlayerEvent { playing: true, position: 250 * i }) }
+    assert s.pending.len() == 3
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 1, videoId: player.opened.clone() })
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 2, videoId: player.opened.clone() })
+    for i in 0u64..24 { player_event(mut player, mut s, PlayerEvent { playing: true, position: 250 * i }) }
+    assert s.pending.len() == 5 && s.pending[4].action == "played"
+}
+
+test "a native failure advances once and a click from another list starts even the same song" {
+    let player = test_player()
+    let s = State { gate: .In, place: .List, url: HOME_URL, from: NEW_URL }
+    let _ = sent(mut player, "open", SONG_A)
+    s.live.videoId = player.opened.clone()
+    for _ in 0..2 { player_event(mut player, mut s, PlayerEvent { error: "Could not play this song." }) }
+    assert s.pending.len() == 1 && s.pending[0].action == "failed" && s.pending[0].value == "aaaaaaaaaaa"
+    let card = Card { name: "Again", kind: .Song, url: SONG_A }
+    assert !playing(s, card)
+    start(mut s, card)
+    assert s.pending[1].action == "open"
+    // Within its own list, pressing the playing song pauses it.
+    s.from = HOME_URL
+    start(mut s, card)
+    assert s.pending[2].action == "toggle"
+    // Previous first goes back to the start of the song.
+    s.live.position = 12.0
+    media_command(mut s, 5, 0)
+    media_command(mut s, 5, 0)
+    assert s.pending[3].action == "seek" && s.pending[4].action == "previous"
+}
+
+test "two fast presses of the same song in different lists acknowledge only the last row" {
+    let player = test_player()
+    for row in [1u64, 2] {
+        let _ = player_command(mut player, Command { action: "open", value: SONG_A, row })
+    }
+    player.calls.clear()
+    for row in [1u64, 2] {
+        player_update(mut player, mut Live { audio: player.audio.clone(), videoId: "aaaaaaaaaaa", playingRow: row, playSerial: row })
+    }
+    assert player.calls.is_empty() && player.requested.is_empty()
+}

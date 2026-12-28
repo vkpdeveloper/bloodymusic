@@ -8,13 +8,17 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["bm_*"]
-        common: Link { c_sources: ["native/bridge.c", "native/browse.c"], c_flags: ["-std=c23"] }
+        common: Link { c_sources: ["native/bridge.c", "native/emoji.c", "native/browse.c", "native/media.c"], c_flags: ["-std=c23"] }
         macos: Link {
-            c_sources: ["native/player.m", "native/look.m"]
+            c_sources: ["native/player.m", "native/look.m", "native/letter.m", "native/now_playing.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AVFoundation", "CoreMedia", "AppKit"]
+            frameworks: ["AVFoundation", "CoreMedia", "AppKit", "MediaPlayer", "ImageIO"]
         }
-        linux: Link { c_sources: ["native/player.c", "native/look.c"], libs: ["pthread", "m", "dl"] }
-        windows: Link { c_sources: ["native/player.c", "native/look.c"], libs: ["ws2_32", "bcrypt", "shell32", "user32", "advapi32"] }
+        linux: Link {
+            c_sources: ["native/player.c", "native/look.c", "native/mpris.c"]
+            c_flags: ["-I/usr/include/freetype2", "-I/usr/include/harfbuzz"]
+            libs: ["fontconfig", "freetype", "harfbuzz", "pthread", "m", "dl"]
+        }
+        windows: Link { c_sources: ["native/player.c", "native/look.c", "native/smtc.c"], libs: ["ws2_32", "bcrypt", "shell32", "user32", "advapi32", "ole32", "runtimeobject", "shcore", "shlwapi"] }
     }
 }

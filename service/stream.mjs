@@ -21,7 +21,7 @@ const USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/6
 
 const UNAVAILABLE = "This song isn't available.";
 const AGE_LIMIT = "This song has an age limit and can't be played yet.";
-const CONNECTION = "Could not reach YouTube. Check your connection and try again.";
+export const CONNECTION = "Could not reach YouTube. Check your connection and try again.";
 
 class SongError extends Error {}
 

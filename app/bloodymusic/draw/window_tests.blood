@@ -9,7 +9,7 @@ priv fn feed(mut scene: ui.Scene<Msg>, mut s: State, event: ui.Input) {
         scene.invalidate()
     }
     keep_keyboard(mut s, mut scene)
-    let _ = follow_scroll(mut s, scene)
+    let _ = follow_scroll(mut s, mut scene)
 }
 
 priv fn press_all(mut scene: ui.Scene<Msg>, mut s: State, keys: Vec<ui.KeyIn>) {
@@ -27,7 +27,7 @@ test "the keyboard opens a playlist, plays a song, shows its words and comes bac
     let s = pretend()
     let scene = opened(mut s, 1200.0, 720.0)
     defer scene.close()
-    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Enter])
+    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Down, .Enter])
     assert s.place is .List && s.name == "Night drive" && s.sel == .Some(0)
     press_all(mut scene, mut s, [.Down, .Down, .Enter])
     assert s.live.title == "Last Light" && s.live.playing && s.from == s.url
@@ -44,7 +44,7 @@ test "the keyboard opens a playlist, plays a song, shows its words and comes bac
     press_all(mut scene, mut s, [.Escape])
     assert !s.open && s.place is .List && s.sel == .Some(3)
     press_all(mut scene, mut s, [.Escape])
-    assert s.place is .Home && s.sel == .Some(3) && s.trail.is_empty()
+    assert s.place is .Home && s.sel == .Some(4) && s.trail.is_empty()
 }
 
 test "letters search from anywhere, and the search field edits like any other" {
@@ -81,7 +81,7 @@ test "a song's actions work from the keyboard and leave the song playing alone" 
     let s = pretend()
     let scene = opened(mut s, 1200.0, 720.0)
     defer scene.close()
-    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Enter, .Down, .Right])
+    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Down, .Enter, .Down, .Right])
     assert s.acting && s.action == .Some(0)
     press_all(mut scene, mut s, [.Right, .Enter])
     assert !s.acting && s.live.queue[s.live.queue.len() - 1].title == "City Lights" && s.live.title == "Copper Skies"
@@ -94,10 +94,10 @@ test "signing out takes a second press" {
     let scene = opened(mut s, 1200.0, 720.0)
     defer scene.close()
     feed(mut scene, mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
-    assert s.place is .Account && s.rows.len() == 4
-    press_all(mut scene, mut s, [.End])
+    assert s.place is .Account && !s.rows.is_empty()
+    press_all(mut scene, mut s, [.Home, .Up, .Up])
     scene.input_with(mut s, .Key { key: .Enter }, draw, on)
-    assert s.sel == .Some(3)
+    assert s.profile.aim == .Setting(2)
     assert s.confirm
     assert !s.pending.any(|command: Command| -> bool { command.action == "signout" })
     feed(mut scene, mut s, .Tick { now_ns: 9_100_000_000 })
@@ -153,4 +153,91 @@ test "a still window asks for no frames" {
     feed(mut scene, mut s, .Tick { now_ns: 30_000_000_000 })
     let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
     assert !scene.wants_frame() && !s.moving.get()
+}
+
+priv fn visible_selection(s: State, scene: ui.Scene<Msg>) -> bool {
+    let .Some(i) = s.sel else { return false }
+    let top = if !s.open && s.place is .Home { home_top(s.view.get()) } else { 0.0f32 }
+    let y = top + i.to_f32() * row_height(s) - scene.scroll_of(list_id(s))
+    y >= 0.0 && y + row_height(s) <= s.shown_h
+}
+
+test "keys keep the selection in view across repeat, new rows, wheel and resize" {
+    let s = pretend()
+    s.calm = true
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Reduced)
+    press_all(mut scene, mut s, [.End])
+    assert visible_selection(s, scene) && s.scrolled > 0.0
+    press_all(mut scene, mut s, [.Home, .Enter])
+    feed(mut scene, mut s, .Move { x: 100.0, y: 180.0 })
+    for i in 0u64..120 {
+        if i == 15 {
+            let rows = s.rows.clone()
+            for n in 0u64..130 { rows.push(Card { name: "Extra $n", kind: .Song }) }
+            list_page(mut s, move rows)
+        }
+        feed(mut scene, mut s, .Key { key: .Down })
+        assert visible_selection(s, scene) && s.keys
+    }
+    assert s.first > 100 && s.sel is .Some(i) && i > 120
+    let before = s.scrolled
+    feed(mut scene, mut s, .Wheel { x: 100.0, y: 180.0, dy: -400.0 })
+    assert s.scrolled < before
+    press_all(mut scene, mut s, [.Up, .PageDown, .End])
+    assert visible_selection(s, scene) && s.sel == .Some(s.rows.len() - 1)
+    feed(mut scene, mut s, .Resize { width: 390.0, height: 720.0 })
+    assert visible_selection(s, scene)
+    feed(mut scene, mut s, .Resize { width: 390.0, height: 520.0 })
+    assert visible_selection(s, scene)
+    press_all(mut scene, mut s, [.PageUp, .Home])
+    assert s.scrolled == 0.0 && s.sel == .Some(1)
+    feed(mut scene, mut s, .Commit { text: "?" })
+    press_all(mut scene, mut s, [.End])
+    assert s.place is .Keys && visible_selection(s, scene) && s.scrolled > 0.0
+    press_all(mut scene, mut s, [.Tab])
+    for i in 0..s.live.lyrics.len() { s.live.lyrics[i].at = -1 }
+    press_all(mut scene, mut s, [.Down, .PageDown])
+    assert s.scrolled > 52.0
+    press_all(mut scene, mut s, [.Home])
+    assert s.scrolled == 0.0
+}
+
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+test "only the chosen row brightens and both resting columns have enough contrast" {
+    for k in [0.0f32, 1.0] {
+        let p = inks(k)
+        let quiet = row_ink(p, false)
+        let bright = row_ink(p, true)
+        let back = luminance(p.back) + 0.05
+        let previous: f32 = 4.5
+        for color in [quiet.dim, quiet.text, bright.text] {
+            let ink = luminance(color) + 0.05
+            let ratio = std.f32.max(ink / back, back / ink)
+            assert ratio > previous
+            previous = ratio
+        }
+        assert quiet.dim == p.dim && bright.text == p.text
+    }
+}
+
+test "a still pointer leaves keyboard selection alone and moving away clears the row" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    press_all(mut scene, mut s, [.Enter])
+    let now: u64 = 9_000_000_000
+    settled(mut scene, mut s, mut now)
+    feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
+    assert s.sel == .Some(2) && !s.keys
+    press_all(mut scene, mut s, [.End])
+    settled(mut scene, mut s, mut now)
+    feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
+    assert s.keys && s.sel == .Some(s.rows.len() - 1)
+    feed(mut scene, mut s, .Move { x: 160.0, y: 64.0 })
+    assert s.sel is .None
+    feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
+    assert s.sel is .Some(_) && !s.keys
 }

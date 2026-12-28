@@ -166,19 +166,20 @@ priv fn strip_in(s: State, index: f32) -> f32 {
     settle(s.arrival.music - 40.0 - index * 45.0, 540.0)
 }
 
-// Each line stays native text. Project its baseline and scale about the
-// bottom of the list to swing the whole group forward on Flip.
-priv fn entering_name(a: Arrival, f: Frame, i: u64, y: f32) -> (f32, f32, f32, f32) {
+// Project the baselines, keeping the font size fixed. Rasterizing every
+// name at a new size every frame exhausts Metal's glyph atlas on Retina.
+priv fn entering_name(a: Arrival, f: Frame, i: u64, y: f32) -> (f32, f32, f32) {
     if a.way is .Flip {
         let k = settle(a.music, 900.0)
         let theta = radians(26.0 * (1.0 - k))
         let origin = f.h - FOOT
-        let dy = y + f.name_h / 2.0 - origin
+        let dy = std.f32.min(0.0, y + f.name_h / 2.0 - origin)
         let scale = 1100.0 / (1100.0 + 520.0 * (1.0 - k) - dy * std.f32.sin(theta))
-        let top = origin + dy * std.f32.cos(theta) * scale - f.name_h / 2.0
-        return (top - y, k, (f.col * 0.6 - f.g) * (1.0 - scale), scale)
+        // Limit the foreshortening so even tall scripts have room between baselines.
+        let shift = dy * (std.f32.cos(theta) * scale - 1.0) * 0.3
+        return (shift, k, (f.col * 0.6 - f.g) * (1.0 - scale))
     }
     let n = (a.names - i).to_f32()
     let k = settle(a.music - 40.0 - (n - 1.0) * 42.0, 680.0)
-    ((70.0 + n * 6.0) * (1.0 - k), k, 0.0, 1.0)
+    ((70.0 + n * 6.0) * (1.0 - k), k, 0.0)
 }

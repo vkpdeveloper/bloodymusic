@@ -4,24 +4,24 @@ namespace bloodymusic
 fn picture(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
     if s.pictures.is_empty() { return }
     let now = v.now_ns
-    let person = s.place is .Account && !s.open
-    let song = s.open || (f.phone && person)
+    let song = s.open
     if f.phone && !song && s.live.videoId.is_empty() { return }
     let size = v.spring("size", if song { f.big } else { f.small }, SLOW)
     let x = v.spring("x", if f.phone { f.g } else { f.w - f.g - if song { f.big } else { f.small } }, SLOW)
-    let y = v.spring("y", if f.phone { if person { 112.0 } else if song { 92.0 } else { f.h - 51.0 } } else { 40.0 }, SLOW)
-    let still = !s.live.videoId.is_empty() && !s.live.playing && s.look.is_empty() && s.gate is .In && !person && !f.phone
+    let y = v.spring("y", if f.phone { if song { 92.0 } else { f.h - 51.0 } } else { 40.0 }, SLOW)
+    let still = !s.live.videoId.is_empty() && !s.live.playing && s.look.is_empty() && s.gate is .In && !f.phone
     let scale = v.spring("scale", if still { 0.95 } else { 1.0 }, SOFT) * mix(0.93, 1.0, spring_back(s.say.ms(s, now, 620.0), 620.0))
     let flip = s.arrival.active && s.arrival.way is .Flip && !f.phone
     let lift = if s.arrival.active && !flip && !f.phone { settle(s.arrival.music - 120.0, 760.0) } else { 1.0 }
     let opacity = if flip { settle(s.arrival.music - 60.0, 1000.0) } else if f.phone { strip_in(s, 2.0) } else { 1.0 }
+    if !f.phone && in_profile(s) { opacity *= unit(1.0 - s.profile.opened / 0.16) }
     let depth = if flip { 1100.0 / (1100.0 + 620.0 * (1.0 - opacity)) } else { 1.0 }
     let side = size * scale * depth
     let wide = if flip { side * std.f32.cos(radians(-38.0 * (1.0 - opacity))) } else { side }
     let dx = if f.phone { 34.0 * (1.0 - opacity) } else { 0.0 }
     let dy = if f.phone { 0.0 } else { 60.0 * (1.0 - lift) }
     at(mut v, "picture", x + (size - wide) / 2.0 + dx, y + (size - side) / 2.0 + dy, wide, side, ui.Style { opacity: clear(p, opacity), radius: if f.phone && !song { 3.0 } else { 4.0 }, clip_children: true }) { v =>
-        if !s.live.videoId.is_empty() {
+        if !s.live.videoId.is_empty() && (!in_profile(s) || f.phone) {
             v.on_click(.Song)
             v.describe(0, if s.open { "Close the song" } else { "Open the song" })
         }

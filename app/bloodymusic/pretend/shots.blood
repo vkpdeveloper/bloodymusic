@@ -2,9 +2,13 @@ namespace bloodymusic
 
 /// Draws the app without a screen. Each step is a word, and `name.png` saves the picture:
 /// `signedout waiting expired loading bungee trampoline slide flip light`, `key.Down key.shift.Right`, `type.ve`,
+/// `me.73.Mira_Sol` opens the profile with that many plays, `film.take.90` saves 90 frames
+/// starting with the current one, and `bench.90` measures 90 frames without screenshots.
+/// Use `scripts` before a flight for a multilingual library, `anonymous` to omit the photo,
+/// and `sheets` to give each play its own texture slot, even when artwork repeats.
 /// Add `.late` to a flight to start with only a name, then use `profile` to supply the rest.
 /// `move.X.Y click.X.Y right.X.Y down.X.Y drag.X.Y up.X.Y wheel.X.Y.DY`, `size.W.H`, `moment.MS` (from takeoff), `at.SECONDS`, `wait.MS`.
-fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+fn snapshot(jobs: std.sync.Channel<Decode>, results: std.sync.Channel<Decoded>) -> u8 needs { Desktop, ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 4 {
         std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FOLDER WIDTH HEIGHT STEP...")
@@ -24,7 +28,10 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
     let scene = ui.Scene.open<Msg>(256, w, h)
     defer scene.close()
     let now: u64 = 1_000_000_000
-    frames(mut sh, mut scene, mut s, mut now, 1500)
+    frames(mut sh, mut scene, mut s, mut now, jobs, results, 1500)
+    let scripts = false
+    let anonymous = false
+    let sheets = false
     for n in 3..args.len() {
         let step = args[n]
         if step.ends_with(".png") {
@@ -36,7 +43,58 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
         let y = if parts.len() > 2 { std.num.parse_f64(parts[2]) ?? 0.0 } else { 0.0 }
         let (px, py) = (x.to_f32(), y.to_f32())
         match parts[0] {
-            "wait" => frames(mut sh, mut scene, mut s, mut now, x.to_u64())
+            "wait" => frames(mut sh, mut scene, mut s, mut now, jobs, results, x.to_u64())
+            "film" => {
+                for i in 0..y.to_u64() {
+                    if i > 0 { frames(mut sh, mut scene, mut s, mut now, jobs, results, 0) }
+                    if !sh.screenshot("${args[0]}/${parts[1]}-${1000 + i}.png") { return 4 }
+                }
+                continue
+            }
+            "bench" => {
+                std.sys.Stdio.eprintln("${s.profile.plays.len()} plays, ${s.atlas.sheets.len()} cover sheets")
+                let times: Vec<u64> = []
+                let total: u64 = 0
+                let count = std.num.max(x.to_u64(), 1)
+                for _ in 0..count {
+                    let start = std.sys.Clock.now()
+                    frames(mut sh, mut scene, mut s, mut now, jobs, results, 0)
+                    let us = (std.sys.Clock.now() - start) / 1000
+                    times.push(us)
+                    total += us
+                }
+                times.sort()
+                std.sys.Stdio.eprintln("$count frames, us mean ${total / count}, median ${times[count / 2]}, p95 ${times[count * 95 / 100]}, max ${times[count - 1]}")
+                continue
+            }
+            "me" => {
+                s.live.account = if parts.len() > 2 { parts[2].replace("_", " ") } else { "Mira Sol" }
+                s.live.handle = "@mirasol"
+                s.live.avatar = if anonymous { "" } else { "${COVER}avatar" }
+                open_account(mut s)
+                s.pending.clear()
+                let data = s.live.clone()
+                data.view = "history"
+                data.page = s.page_target
+                data.loading = false
+                data.shelves = pretend_history(x.to_u64(), scripts)
+                if sheets {
+                    for d in 0..data.shelves.len() {
+                        for i in 0..data.shelves[d].cards.len() {
+                            let item = data.shelves[d].cards[i]
+                            let .Some(art) = s.covers.get_view(item.cover) else { continue }
+                            let copy = Cover { bytes: art.bytes.clone() }
+                            let key = "${COVER}sheet$d.$i"
+                            let _ = s.covers.insert(key.clone(), move copy)
+                            data.shelves[d].cards[i].cover = move key
+                        }
+                    }
+                }
+                apply_live(mut s, move data)
+            }
+            "anonymous" => anonymous = true
+            "sheets" => sheets = true
+            "scripts" => scripts = true
             "signedout" => { clear_personal(mut s) ; s.live = Live {} ; enter(mut s, .Choose) }
             "expired" => apply_live(mut s, Live { session: "expired" })
             "waiting" => { s.browser = "Chrome" ; s.live = Live {} ; enter(mut s, .Waiting) }
@@ -47,10 +105,10 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
                 s.browser = "Chrome"
                 if parts.len() > 1 && parts[1] == "late" {
                     apply_live(mut s, Live { account: "Asha Rao" })
-                } else { fake_profile(mut s) }
+                } else { fake_profile(mut s, scripts) }
                 s.arrival.way = match parts[0] { "bungee" => .Bungee, "trampoline" => .Trampoline, "slide" => .Slide, _ => .Flip }
             }
-            "profile" => fake_profile(mut s)
+            "profile" => fake_profile(mut s, scripts)
             "moment" => if s.arrival.start > 0 { now = s.arrival.start + x.to_u64() * 1_000_000 - 16_000_000 }
             "in" => { enter(mut s, .In) ; refresh_picture(mut s) }
             "light" => s.theme = .Light
@@ -65,7 +123,7 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
                 let mods = ui.Mods { shift: parts[1] == "shift", cmd: parts[1] == "cmd" }
                 let key: ui.KeyIn = match parts[parts.len() - 1] {
                     "Up" => .Up, "Down" => .Down, "Left" => .Left, "Right" => .Right, "Tab" => .Tab, "Enter" => .Enter
-                    "Escape" => .Escape, "Space" => .Space, "Backspace" => .Backspace, "PageDown" => .PageDown, "End" => .End
+                    "Escape" => .Escape, "Space" => .Space, "Backspace" => .Backspace, "PageUp" => .PageUp, "PageDown" => .PageDown, "Home" => .Home, "End" => .End
                     _ => .Char { ch: parts[parts.len() - 1].byte(0).to_u32() }
                 }
                 scene.input_with(mut s, .Key { key, mods }, draw, on)
@@ -73,7 +131,7 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
             "move" => scene.input_with(mut s, .Move { x: px, y: py }, draw, on)
             "click" => {
                 scene.input_with(mut s, .Move { x: px, y: py }, draw, on)
-                frames(mut sh, mut scene, mut s, mut now, 16)
+                frames(mut sh, mut scene, mut s, mut now, jobs, results, 16)
                 scene.input_with(mut s, .Down { x: px, y: py }, draw, on)
                 scene.input_with(mut s, .Up { x: px, y: py }, draw, on)
             }
@@ -86,34 +144,59 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
                 return 1
             }
         }
-        frames(mut sh, mut scene, mut s, mut now, 0)
+        frames(mut sh, mut scene, mut s, mut now, jobs, results, 0)
     }
     0
 }
 
-priv fn fake_profile(mut s: State) {
+priv fn fake_profile(mut s: State, scripts: bool) {
     let data = pretend().live.clone()
+    if scripts {
+        let names = ["रात की धुन", "Ночной свет", "ગુજરાતી ગીતો", "மாலை இசை", "Moon 🎵 🌙", "Stars ★ ♫ →", "夜のドライブ"]
+        for i in 0..names.len() { data.playlists[i].title = names[i].clone() }
+        data.title = "गुलाबी रात"
+        data.artist = "夜の光"
+    }
     data.avatar = "${COVER}avatar"
     data.position = 0.0
     apply_live(mut s, move data)
 }
 
-priv fn frames(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, mut now: u64, ms: u64) needs { ui.WindowHost, std.sys.Clock } {
+priv fn frames(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, mut now: u64, jobs: std.sync.Channel<Decode>, results: std.sync.Channel<Decoded>, ms: u64) needs { Desktop, ui.WindowHost, std.sys.Clock } {
     for _ in 0..ms / 16 + 1 {
         now += 16_000_000
         respond(mut s)
         scene.input_with(mut s, .Tick { now_ns: now }, draw, on)
+        let _ = load_emoji(mut sh, mut s)
         while load_drawn_covers(mut sh, mut s) is .Unfinished {}
-        let _ = follow_scroll(mut s, scene)
+        let _ = follow_scroll(mut s, mut scene)
         advance_arrival(mut sh, mut s, now)
         scene.invalidate()
         s.moving.set(false)
+        if in_profile(s) { s.view.set(frame_of(scene.vp().w, scene.vp().h, false)) }
+        let _ = advance_profile(mut sh, mut s, now, jobs, results, true)
         let kind = scene.step_host_with(s, mut sh, draw)
         keep_keyboard(mut s, mut scene)
-        if !(kind is .Idle) { let _ = sh.present_offscreen(mut scene, kind, false) }
+        if !(kind is .Idle) { profile_images(mut sh, s) ; let _ = sh.present_offscreen(mut scene, kind, false) }
     }
+}
+
+fn pictures() -> u8 needs { std.tasks.Tasks, Desktop, ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let jobs = std.sync.Channel.new<Decode>(8)
+    let results = std.sync.Channel.new<Decoded>(8)
+    let code = scope {
+        let worker = fork { decode_loop(jobs, results) }
+        let result = snapshot(jobs, results)
+        jobs.close()
+        results.close()
+        std.tasks.Task.join_ok(move worker)
+        result
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move results)
+    code
 }
 
 namespace bloodymusic.shots
 
-pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host } { bloodymusic.snapshot() } }
+pub fn main() -> u8 { provide { bloodymusic.Desktop, ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } { bloodymusic.pictures() } }

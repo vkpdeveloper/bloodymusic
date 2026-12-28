@@ -74,8 +74,9 @@ fn list_found(mut s: State, typed: bool) {
         }
     }
     if s.ghost.is_empty() && !whole && answered { s.ghost = s.live.completion.clone() }
-    s.sel = if s.rows.is_empty() { .None } else { .Some(0) }
+    s.sel = if s.rows.is_empty() || !s.keys { .None } else { .Some(0) }
     for i in 0..s.rows.len() { if !kept.is_empty() && s.rows[i].url == kept { s.sel = .Some(i) } }
+    if s.keys { s.reveal_row = s.sel }
     s.look = if s.sel is .Some(i) { cover_of(s.rows[i]) } else { "" }
 }
 

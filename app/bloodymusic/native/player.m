@@ -9,7 +9,7 @@ enum { PAUSE, PLAY, SEEK, VOLUME, CLOSE };
 
 typedef struct {
     double position, duration;
-    BOOL playing, ended;
+    BOOL playing, ended, buffering;
     const char *error;
 } Status;
 
@@ -111,15 +111,17 @@ uint64_t bm_player_poll(uint8_t *out, uint64_t cap) {
             .position = seeking ? target : seconds(player.currentTime),
             .duration = seconds(item.duration),
             .playing = wanted && !ended && !broken,
+            .buffering = wanted && !ended && !broken && !seeking &&
+                (item.status != AVPlayerItemStatusReadyToPlay || player.timeControlStatus != AVPlayerTimeControlStatusPlaying),
             .ended = ended,
             .error = broken ? "Could not play this song." : "",
         };
         if (fabs(now.position - last.position) < 0.25 && now.duration == last.duration && now.playing == last.playing &&
-            now.ended == last.ended && now.error == last.error) return 0;
+            now.ended == last.ended && now.buffering == last.buffering && now.error == last.error) return 0;
         int n = snprintf((char *)out, cap,
-            "{\"position\":%llu,\"duration\":%llu,\"playing\":%s,\"ended\":%s,\"error\":\"%s\"}",
+            "{\"position\":%llu,\"duration\":%llu,\"playing\":%s,\"ended\":%s,\"buffering\":%s,\"error\":\"%s\"}",
             (unsigned long long)(now.position * 1000), (unsigned long long)(now.duration * 1000),
-            now.playing ? "true" : "false", now.ended ? "true" : "false", now.error);
+            now.playing ? "true" : "false", now.ended ? "true" : "false", now.buffering ? "true" : "false", now.error);
         if (n < 0 || (uint64_t)n >= cap) return 0;
         last = now;
         return n;

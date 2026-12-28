@@ -3,6 +3,7 @@ namespace bloodymusic
 const HOME_URL: str = "https://music.youtube.com/"
 const NEW_URL: str = "https://music.youtube.com/new_releases"
 const EXPLORE_URL: str = "https://music.youtube.com/explore"
+const HISTORY_URL: str = "https://music.youtube.com/history"
 const LIBRARY_URL: str = "https://music.youtube.com/library"
 
 @derive(Copy, Eq)
@@ -12,7 +13,6 @@ enum Kind {
     Label, Fact
     // A search made earlier.
     Past
-    Theme, Keys, SignOut
 }
 
 struct Card {
@@ -23,6 +23,7 @@ struct Card {
     cover: str = ""
     url: str = ""
     liked: bool = false
+    row: u64 = 0
     // The search answer that brought this row.
     born: u64 = 0
 }
@@ -44,7 +45,7 @@ enum Theme { System, Dark, Light }
 enum Act { PlayNext, Add, Remove, Like, Copy, Play }
 
 /// A place to come back to, as it was left.
-struct Visit { place: Place, name: str, url: str, query: str, rows: Vec<Card>, sel: Option<u64>, turned: str }
+struct Visit { offset: f32 = 0.0, place: Place, name: str, url: str, query: str, rows: Vec<Card>, sel: Option<u64>, turned: str }
 
 /// One picture in the frame. The newest wipes in over the ones below.
 struct Picture { key: str, down: bool
@@ -53,11 +54,17 @@ struct Picture { key: str, down: bool
 }
 
 @derive(std.Json)
-struct Command { action: str, value: str = "" }
+struct Command { action: str, value: str = "", row: u64 = 0 }
 
 struct State {
+    profile: Profile = Profile {}
+    atlas: Atlas = Atlas {}
+    restore: Option<f32> = .None
     live: Live = Live {}
     covers: Map<str, Cover> = Map.new()
+    emoji: Vec<Emoji> = []
+    wanted_emoji: std.cell.Cell<Glyph> = std.cell.Cell.new(Glyph {})
+    cover_serial: u64 = 0
     cover_order: Vec<str> = []
     // Drawing counts frames and marks the covers it shows, so only those are decoded.
     frame: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
@@ -134,6 +141,9 @@ struct State {
     // The part of the list on screen, read back after each frame.
     scrolled: f32 = 0.0
     shown_h: f32 = 0.0
+    shown_w: f32 = 0.0
+    reveal_row: Option<u64> = .None
+    sheet_move: f32 = 0.0
     first: u64 = 0
     view: std.cell.Cell<Frame> = std.cell.Cell.new(frame_of(1280.0, 820.0, false))
 
@@ -162,13 +172,13 @@ struct State {
 }
 
 enum Msg {
-    Point(u64), Unpoint(u64), Rested(u64), Rest(u64)
+    Point(u64), Unpoint(u64), Away, Rested(u64), Rest(u64)
     Press(u64), Start(u64), Actions(u64), Act(u64, Act)
     Key(ui.KeyIn, ui.Mods), Typed(str), Edit(ui.FieldChange), Ask(str), Complete
     Find, OpenTab(Tab), Song, Back, Account
     Toggle, Step(bool), Shuffle, Repeat, Volume(f32)
     Pull(f32, f32), Release, Line(u64)
-    SetTheme(Theme), Reveal(f32), Wake, SignIn
+    Profile(Aim), Touch(ui.InputEvent), Wake, SignIn
 }
 
 const ROOT: str = "root"
@@ -187,21 +197,31 @@ fn listed(s: State) -> view Vec<Card> {
 }
 
 fn playing(s: State, card: Card) -> bool {
-    if card.kind is .Song { return !s.live.videoId.is_empty() && watch_video_id(card.url) == s.live.videoId }
+    if card.kind is .Song {
+        if !s.open && s.place is .List && s.from != s.url { return false }
+        if !s.open && s.place is .Find && !s.from.is_empty() { return false }
+        if card.row != 0 && s.live.playingRow != 0 && (s.open || s.place is .List) {
+            if card.row == s.live.playingRow { return true }
+            // History is fetched afresh on every visit and may have new row numbers.
+            if s.open || s.url != HISTORY_URL || watch_video_id(card.url) != s.live.videoId { return false }
+            return !s.rows.any(|other: Card| -> bool { other.row == s.live.playingRow })
+        }
+        return !s.live.videoId.is_empty() && watch_video_id(card.url) == s.live.videoId
+    }
     !card.url.is_empty() && card.url == s.from
 }
 
-priv fn pressable(card: Card) -> bool { !(card.kind is .Label | .Fact) }
+priv fn selectable(card: Card) -> bool { !(card.kind is .Label) && (!(card.kind is .Fact) || !card.note.is_empty()) }
 
-fn send(mut s: State, action: str, value: str = "") {
-    if s.pending.len() < 32 { s.pending.push(Command { action: action.clone(), value: value.clone() }) }
+fn send(mut s: State, action: str, value: str = "", row: u64 = 0) {
+    if s.pending.len() < 32 { s.pending.push(Command { action: action.clone(), value: value.clone(), row }) }
 }
 
 // ---- The names on Home ----
 
 fn list_names(mut s: State) {
     let was = s.names.len()
-    let kept = if s.place is .Home && !s.open && s.sel is .Some(i) && i < was { s.names[i].name.clone() } else { "" }
+    let kept = if s.place is .Home && !s.open && s.sel is .Some(i) && i < was { s.names[i].url.clone() } else { "" }
     s.names = if s.gate is .In { home_names(s) } else { [] }
     if s.names.len() > was && was > 0 && !in_air(s) {
         // Names that have not been drawn yet still rise with the rest.
@@ -209,8 +229,10 @@ fn list_names(mut s: State) {
         s.opened.play()
     }
     if !kept.is_empty() {
+        let before = s.sel
         s.sel = .None
-        for i in 0..s.names.len() { if s.names[i].name == kept { s.sel = .Some(i) } }
+        for i in 0..s.names.len() { if s.names[i].url == kept { s.sel = .Some(i) } }
+        if s.keys && before != s.sel { s.reveal_row = s.sel }
     }
 }
 
@@ -219,14 +241,32 @@ fn page(name: str, url: str, cover: str = "") -> Card {
 }
 
 priv fn home_names(s: State) -> Vec<Card> {
-    let names = [page("For you", HOME_URL, s.page_covers.lookup(HOME_URL) ?? ""), page("New releases", NEW_URL, s.page_covers.lookup(NEW_URL) ?? "")]
-    for item in s.live.playlists { names.push(live_card(item)) }
+    let names: Vec<Card> = [page("For you", HOME_URL, s.page_covers.lookup(HOME_URL) ?? ""), page("New releases", NEW_URL, s.page_covers.lookup(NEW_URL) ?? "")]
+    let history = page("History", HISTORY_URL, s.page_covers.lookup(HISTORY_URL) ?? "")
+    let added = false
+    for item in s.live.playlists {
+        names.push(live_card(item))
+        if item.url == "${HOME_URL}playlist?list=LM" {
+            names.push(history.clone())
+            added = true
+        }
+    }
     // These come last, so they wait until the playlists above them are known.
     if s.live.settled {
+        if !added { names.push(move history) }
         names.push(page("Explore", EXPLORE_URL, s.page_covers.lookup(EXPLORE_URL) ?? ""))
         names.push(page("Library", LIBRARY_URL, s.page_covers.lookup(LIBRARY_URL) ?? ""))
     }
     names
+}
+
+priv fn reset_scroll(mut s: State) {
+    s.first = 0
+    s.restore = .None
+    s.reveal_row = .None
+    s.sheet_move = 0.0
+    s.scrolled = 0.0
+    s.shown_h = 0.0
 }
 
 fn enter(mut s: State, gate: Gate) {
@@ -243,8 +283,7 @@ fn enter(mut s: State, gate: Gate) {
     s.sel = .None
     s.look = ""
     list_names(mut s)
-    s.first = 0
-    s.scrolled = 0.0
+    reset_scroll(mut s)
     s.moves += 1
     s.acting = false
     s.confirm = false
@@ -260,7 +299,7 @@ fn enter(mut s: State, gate: Gate) {
 
 priv fn first_row(s: State) -> Option<u64> {
     let rows = listed(s)
-    for i in 0..rows.len() { if pressable(rows[i]) { return .Some(i) } }
+    for i in 0..rows.len() { if selectable(rows[i]) { return .Some(i) } }
     .None
 }
 
@@ -291,25 +330,13 @@ priv fn walk(mut s: State, step: i64, mut cmds: ui.Cmds<Msg>) {
     i = std.num.clamp(i, 0, n - 1)
     let way: i64 = if step > 0 && i < n - 1 || i == 0 { 1 } else { -1 }
     for _ in 0..n {
-        if pressable(listed(s)[i.to_u64()]) { break }
+        if selectable(listed(s)[i.to_u64()]) { break }
         let next = i + way
         if next < 0 || next >= n { way = -way } else { i = next }
     }
-    if !pressable(listed(s)[i.to_u64()]) { return }
+    if !selectable(listed(s)[i.to_u64()]) { return }
     pick(mut s, .Some(i.to_u64()), mut cmds)
-    reveal(mut s, mut cmds)
-}
-
-/// Scrolls the list just enough to show the selected row.
-fn reveal(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let .Some(i) = s.sel else { return }
-    if s.shown_h <= 0.0 { return }
-    let h = row_height(s)
-    let y = i.to_f32() * h
-    // The first rows bring back whatever quiet line is above them.
-    let above = if i > 0 && listed(s)[i - 1].kind is .Label { y - h } else { y }
-    let to = if above < s.scrolled { above } else if y + h > s.scrolled + s.shown_h { y + h - s.shown_h + 12.0 } else { return }
-    cmds.animate(list_id(s), .Scroll, std.f32.max(0.0, to), QUICK)
+    s.reveal_row = s.sel
 }
 
 // A song is pointed at, and it has no cover.
@@ -324,7 +351,6 @@ fn show(mut s: State, cover: str, forward: bool) {
 }
 
 priv fn wanted_picture(s: State) -> str {
-    if s.place is .Account && !s.open { return s.live.avatar.clone() }
     if !(s.gate is .In) { return "" }
     // On a phone-sized window the picture sits beside the playing song, and is always its cover.
     let looking = !s.open && !s.look.is_empty() && !s.view.get().phone
@@ -347,8 +373,8 @@ fn refresh_picture(mut s: State, forward: bool = true) {
 priv fn leave(mut s: State) {
     if s.trail.len() == 40 { let _ = s.trail.remove(0) catch { std.NotFound {} => return } }
     let place = s.place
-    let rows = if place is .List | .Find { s.rows.clone() } else { [] }
-    s.trail.push(Visit { place, name: s.name.clone(), url: s.url.clone(), query: s.field.value.clone(), rows: move rows, sel: s.sel, turned: s.turned.clone() })
+    let rows = if place is .List | .Find | .Account { s.rows.clone() } else { [] }
+    s.trail.push(Visit { offset: s.scrolled, place, name: s.name.clone(), url: s.url.clone(), query: s.field.value.clone(), rows: move rows, sel: s.sel, turned: s.turned.clone() })
 }
 
 /// Clears the way for another list. The heading comes from `from` points lower, at `scale` of its size.
@@ -364,8 +390,7 @@ priv fn arrive(mut s: State, place: Place, name: str, from: f32, scale: f32) {
     s.look = ""
     s.visit += 1
     s.moves += 1
-    s.scrolled = 0.0
-    s.first = 0
+    reset_scroll(mut s)
     s.more_sent = 0
     s.rise.play()
     s.turn.play()
@@ -374,7 +399,7 @@ priv fn arrive(mut s: State, place: Place, name: str, from: f32, scale: f32) {
 }
 
 priv fn ask_page(mut s: State, url: str) {
-    if s.page_url == url { return }
+    if s.page_url == url && url != HISTORY_URL { return }
     s.page_url = url.clone()
     s.page_target = std.num.max(s.page_target, s.live.page) + 1
     s.live.loading = true
@@ -393,7 +418,7 @@ fn open_card(mut s: State, card: Card, mut cmds: ui.Cmds<Msg>) {
     arrive(mut s, .List, card.name, from, scale)
     s.url = card.url.clone()
     if home { s.turned = card.url.clone() }
-    if s.page_url == card.url && !s.live.shelves.is_empty() { list_page(mut s, page_rows(s.live, card.url)) } else {
+    if card.url != HISTORY_URL && s.page_url == card.url && !s.live.shelves.is_empty() { list_page(mut s, page_rows(s.live, card.url)) } else {
         s.page_url = ""
         ask_page(mut s, card.url)
     }
@@ -413,28 +438,14 @@ priv fn open_find(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
     find_rows(mut s, mut cmds)
 }
 
-priv fn open_account(mut s: State) {
-    s.open = false
-    if s.place is .Account { return }
-    leave(mut s)
-    arrive(mut s, .Account, s.live.account, 20.0, 0.0)
-    account_rows(mut s)
-}
-
-fn account_rows(mut s: State) {
-    s.rows.clear()
-    if !s.live.handle.is_empty() { s.rows.push(Card { name: s.live.handle.clone(), kind: .Fact }) }
-    s.rows.push(Card { name: "Theme", kind: .Theme })
-    s.rows.push(Card { name: "Keys", kind: .Keys })
-    s.rows.push(Card { name: if s.confirm { "Press again to sign out" } else { "Sign out" }, kind: .SignOut })
-}
-
 /// Goes back one place, to the row it was left from.
 fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.open {
         shut(mut s, mut cmds)
         return
     }
+    let profile = in_profile(s)
+    if profile && profile_back(mut s) { return }
     let visit = s.trail.pop() catch { std.NotFound {} => return }
     let turned = s.turned.clone()
     let keys = s.keys
@@ -448,7 +459,7 @@ fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
             // This name comes down from the heading while the others part around it.
             s.turned = move turned
         }
-        .Account => account_rows(mut s)
+        .Account => resume_profile(mut s, move visit.rows)
         .Keys => key_rows(mut s)
         .Find => {
             s.field.set(visit.query)
@@ -458,11 +469,15 @@ fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
             s.url = visit.url.clone()
             s.turned = visit.turned.clone()
             s.rows = move visit.rows
-            ask_page(mut s, visit.url)
+            if !profile || visit.url != HISTORY_URL { ask_page(mut s, visit.url) }
         }
     }
     if !(visit.place is .Home) { s.sel = if keys { visit.sel } else { .None } }
     land(mut s, mut cmds)
+    if profile {
+        s.restore = .Some(visit.offset)
+        s.reveal_row = .None
+    }
 }
 
 /// Shows the row that was returned to, without a scroll from the top.
@@ -476,9 +491,7 @@ priv fn land(mut s: State, mut cmds: ui.Cmds<Msg>) {
         s.look = cover_of(listed(s)[i])
         cmds.after(std.time.millis(120), .Rested(s.moves))
     }
-    let h = row_height(s)
-    let to = (i.to_f32() + 1.0) * h - s.shown_h * 0.6
-    if to > 0.0 { cmds.after(std.time.millis(1), .Reveal(to)) }
+    s.reveal_row = s.sel
 }
 
 fn open_song(mut s: State, tab: Tab, mut cmds: ui.Cmds<Msg>) {
@@ -493,8 +506,7 @@ fn open_song(mut s: State, tab: Tab, mut cmds: ui.Cmds<Msg>) {
     s.sel = .None
     s.acting = false
     s.rise.play()
-    s.scrolled = 0.0
-    s.first = 0
+    reset_scroll(mut s)
     s.song.fresh.play()
     if tab is .Lyrics { send(mut s, "lyrics") } else {
         for i in 0..s.queue.len() { if playing(s, s.queue[i]) { s.sel = .Some(i) } }
@@ -508,8 +520,8 @@ fn shut(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.open = false
     s.acting = false
     s.sel = .None
-    s.scrolled = 0.0
-    s.first = 0
+    reset_scroll(mut s)
+    if in_profile(s) { return }
     if s.keys {
         s.sel = first_row(s)
         for i in 0..listed(s).len() { if playing(s, listed(s)[i]) { s.sel = .Some(i) } }
@@ -568,10 +580,8 @@ priv fn start(mut s: State, card: Card) {
     s.forward = true
     pluck(mut s, 0.07, 26.0)
     if card.kind is .Song {
-        s.from = if s.open { s.from.clone() } else if s.place is .List { s.url.clone() } else { "" }
-        send(mut s, "open", card.url)
+        send(mut s, if s.open { "jump" } else if s.place is .List | .Account { "open" } else { "radio" }, card.url, card.row)
     } else {
-        s.from = card.url.clone()
         send(mut s, "play", card.url)
     }
 }
@@ -599,11 +609,11 @@ priv fn act(mut s: State, i: u64, what: Act) {
             s.bump.play()
             return
         }
-        .Remove => { let _ = queue_action(mut s, "remove", card) ; send(mut s, "remove", card.url) }
+        .Remove => { let _ = queue_action(mut s, "remove", card) ; send(mut s, "remove", card.url, card.row) }
         .PlayNext | .Add => {
             let action = if what is .Add { "add" } else { "nextInQueue" }
             let _ = queue_action(mut s, action, card)
-            send(mut s, action, card.url)
+            send(mut s, action, card.url, card.row)
             s.fly = card.name.clone()
             s.fly_y = list_top(s) + i.to_f32() * row_height(s) - s.scrolled
             s.flight.play()
@@ -627,20 +637,13 @@ priv fn press(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
     }
     let card = listed(s)[i].clone()
     if !(s.sel == .Some(i)) && !(card.kind is .Fact | .Label) { s.sel = .Some(i) }
-    if s.place is .Find && !s.open && pressable(card) && !(card.kind is .Past) { remember(mut s, card.name) }
+    if s.place is .Find && !s.open && selectable(card) && !(card.kind is .Past) { remember(mut s, card.name) }
     match card.kind {
         .Song => start(mut s, card)
         .Playlist | .Album | .Artist | .Podcast | .Page => open_card(mut s, card, mut cmds)
         .Past => {
             s.field.set(card.name)
             find_rows(mut s, mut cmds)
-        }
-        .Theme => set_theme(mut s, match s.theme { .System => .Dark, .Dark => .Light, .Light => .System })
-        .Keys => open_keys(mut s)
-        .SignOut => {
-            if s.confirm { send(mut s, "signout") }
-            s.confirm = !s.confirm
-            account_rows(mut s)
         }
         .Label | .Fact => ()
     }
@@ -667,11 +670,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .SignIn => ()
         .Point(i) => {
             s.keys = false
-            if i < listed(s).len() && pressable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }
+            s.reveal_row = .None
+            if i < listed(s).len() && selectable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }
+            return move cmds
+        }
+        .Away => {
+            s.keys = false
+            s.reveal_row = .None
+            if !s.acting { pick(mut s, .None, mut cmds) }
             return move cmds
         }
         .Unpoint(i) => {
-            if !s.keys && s.sel == .Some(i) && !s.acting && !(s.place is .Find && !s.open) { pick(mut s, .None, mut cmds) }
+            if !s.keys && s.sel == .Some(i) && !s.acting { pick(mut s, .None, mut cmds) }
             return move cmds
         }
         .Rested(moves) => {
@@ -687,10 +697,6 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if moves == s.moves && !(s.sel is .Some(_) && !s.open) { show(mut s, "", false) }
             return move cmds
         }
-        .Reveal(to) => {
-            cmds.animate(list_id(s), .Scroll, to, AT_ONCE)
-            return move cmds
-        }
         .Wake => return move cmds
         .Press(i) => press(mut s, i, mut cmds)
         .Start(i) => if i < listed(s).len() {
@@ -700,7 +706,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .Actions(i) => {
             let on = s.acting && s.sel == .Some(i)
-            if i < listed(s).len() && pressable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }
+            if i < listed(s).len() && selectable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }
             s.acting = !on
             s.action = .None
             s.actions.play()
@@ -754,7 +760,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             seek(mut s, s.live.lyrics[i].at.to_f64() / 1000.0 + 0.01)
             pluck(mut s, spot(s), 9.0)
         }
-        .SetTheme(theme) => set_theme(mut s, theme)
+        .Profile(aim) => if in_profile(s) { profile_press(mut s, aim) }
+        .Touch(e) => if in_profile(s) { profile_input(mut s, e) }
     }
     refresh_picture(mut s, s.forward)
     move cmds

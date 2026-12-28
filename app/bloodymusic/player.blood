@@ -5,6 +5,7 @@ struct PlayerEvent {
     position: u64 = 0
     duration: u64 = 0
     playing: bool = false
+    buffering: bool = false
     ended: bool = false
     error: str = ""
 }
@@ -17,7 +18,11 @@ enum PlayerCall {
     Resume
     Seek(u64)
     Volume(u64)
+    Stop
 }
+
+// Give immediate skips five seconds before reporting a play.
+const HISTORY_MS: u64 = 5000
 
 struct Player {
     // Address of the helper's audio server.
@@ -26,7 +31,12 @@ struct Player {
     opened: str = ""
     // A clicked song that is already playing, until the helper reports it.
     requested: str = ""
+    requested_row: u64 = 0
     serial: u64 = 0
+    track: u64 = 0
+    jumped: bool = false
+    heard_ms: u64 = 0
+    sampling: bool = false
     level: f64 = 100.0
     muted: bool = false
     event: PlayerEvent = PlayerEvent {}
@@ -37,14 +47,18 @@ struct Player {
 
 fn close_player(mut player: Player) needs { Desktop } {
     if !player.opened.is_empty() { let _ = Desktop.control(4, 0) }
-    player = Player { level: player.level, muted: player.muted }
+    player = Player { track: player.track, level: player.level, muted: player.muted }
 }
 
 priv fn play_video(mut player: Player, id: str, start: u64) -> bool {
     if player.audio.is_empty() || !queue_id_valid(id) { return false }
+    player.track += 1
+    player.heard_ms = 0
+    player.sampling = false
+    player.jumped = start != 0
     player.opened = id.clone()
     // Show the song as playing right away.
-    player.event = PlayerEvent { position: start, playing: true }
+    player.event = PlayerEvent { position: start, playing: true, buffering: true }
     player.calls.clear()
     player.calls.push(.Play(start))
     true
@@ -53,23 +67,38 @@ priv fn play_video(mut player: Player, id: str, start: u64) -> bool {
 // Handles playback commands. Returns false for the ones the helper needs too.
 fn player_command(mut player: Player, command: Command) -> bool {
     match command.action {
-        "open" => {
+        "open" | "radio" | "jump" => {
             // Play a clicked song now, while the helper finds its queue and details.
             let id = watch_video_id(command.value)
-            player.requested = if play_video(mut player, id, 0) { id.clone() } else { "" }
+            if play_video(mut player, id, 0) {
+                player.requested = id.clone()
+                player.requested_row = if command.action == "radio" { 0 } else { command.row }
+            }
             return false
         }
-        "next" | "previous" | "ended" | "play" => {
+        "next" | "previous" | "ended" | "failed" | "play" => {
             player.requested = ""
             return false
         }
-        "toggle" => {
+        "stop" => {
+            if player.opened.is_empty() || player.event.ended { return true }
+            player.calls.push(.Stop)
+            player.event = PlayerEvent { ended: true, duration: player.event.duration }
+            player.jumped = true
+        }
+        "toggle" | "resume" | "pause" => {
+            if command.action == "resume" && player.event.playing { return true }
+            if command.action == "pause" && !player.event.playing { return true }
             if player.opened.is_empty() { return true }
             if player.event.ended || !player.event.error.is_empty() {
                 let id = player.opened.clone()
                 let start = if player.event.ended { 0 } else { player.event.position }
+                let heard = player.heard_ms
+                let retry = !player.event.error.is_empty()
                 let _ = play_video(mut player, id, start)
+                if retry { player.heard_ms = heard }
             } else {
+                player.sampling = false
                 player.calls.push(if player.event.playing { .Pause } else { .Resume })
                 player.event.playing = !player.event.playing
             }
@@ -82,6 +111,8 @@ fn player_command(mut player: Player, command: Command) -> bool {
                 let id = player.opened.clone()
                 let _ = play_video(mut player, id, position)
             } else {
+                player.jumped = true
+                player.sampling = false
                 player.event.position = position
                 player.calls.push(.Seek(position))
             }
@@ -95,6 +126,7 @@ fn player_command(mut player: Player, command: Command) -> bool {
                 player.level = 100.0
                 player.muted = false
             } else { player.muted = !player.muted }
+            if player.muted || player.level < 1.0 { player.sampling = false }
             player.calls.push(.Volume(if player.muted { 0 } else { player.level.to_u64() }))
         }
         _ => return false
@@ -116,7 +148,7 @@ fn player_update(mut player: Player, mut data: Live) {
     if !data.audio.is_empty() && data.playSerial != player.serial {
         player.serial = data.playSerial
         if player.requested.is_empty() { let _ = play_video(mut player, data.videoId, 0) }
-        if player.requested == data.videoId { player.requested = "" }
+        if player.requested == data.videoId && (player.requested_row == 0 || player.requested_row == data.playingRow) { player.requested = "" }
     }
     show_player(player, mut data)
     // The helper can say why a song failed. The native player only knows that it did.
@@ -124,7 +156,30 @@ fn player_update(mut player: Player, mut data: Live) {
 }
 
 fn player_event(mut player: Player, mut s: State, move event: PlayerEvent) {
-    if event.ended && !player.event.ended { send(mut s, "ended") }
+    // Count only advancing native samples. The position shown immediately
+    // after a click or seek is a target, and buffering can last indefinitely.
+    let audible = event.playing && !event.buffering && !event.ended && event.error.is_empty() && !player.muted && player.level >= 1.0
+    if player.heard_ms < HISTORY_MS && !player.opened.is_empty() {
+        if audible && player.sampling && event.position > player.event.position {
+            let delta = event.position - player.event.position
+            // Both players sample at 250 ms. Discard discontinuities.
+            if delta <= 1000 {
+                if player.heard_ms == 0 { send(mut s, "listening", player.opened) }
+                player.heard_ms += delta
+                if player.heard_ms >= HISTORY_MS { send(mut s, "played", player.opened) }
+            }
+        } else if player.heard_ms > 0 && (event.ended || !event.error.is_empty()) {
+            send(mut s, "abandoned", player.opened)
+            player.heard_ms = 0
+        }
+        player.sampling = audible
+    }
+    // Ignore stale end events after a skip, even between two copies of the same song.
+    let serial = if player.requested.is_empty() { player.serial } else { 0 }
+    if event.error.is_empty() && event.ended && !player.event.ended { send(mut s, "ended", player.opened, serial) }
+    if !event.error.is_empty() && player.event.error.is_empty() && !event.error.starts_with("Install mpv") {
+        send(mut s, "failed", player.opened, serial)
+    }
     if !event.error.is_empty() {
         let explained = s.live.videoId == player.opened && !s.live.error.is_empty()
         s.error = if explained { s.live.error.clone() } else { event.error.clone() }
@@ -137,7 +192,7 @@ fn player_event(mut player: Player, mut s: State, move event: PlayerEvent) {
     show_player(player, mut s.live)
 }
 
-fn run_player(mut player: Player) needs { Desktop } {
+fn run_player(mut player: Player, mut s: State) needs { Desktop } {
     // Load the system's player before the first song needs it, but after the window is up.
     if !player.warm && !player.audio.is_empty() {
         player.warm = true
@@ -147,9 +202,10 @@ fn run_player(mut player: Player) needs { Desktop } {
         match call {
             .Play(start) => {
                 if Desktop.play(std.bytes.of_str("${player.audio}${player.opened}.m4a"), start) == 0 {
-                    player.event = PlayerEvent { error: "Could not play this song." }
+                    player_event(mut player, mut s, PlayerEvent { error: "Could not play this song." })
                 }
             }
+            .Stop => { let _ = Desktop.control(4, 0) }
             .Pause => { let _ = Desktop.control(0, 0) }
             .Resume => { let _ = Desktop.control(1, 0) }
             .Seek(position) => { let _ = Desktop.control(2, position) }
@@ -159,7 +215,7 @@ fn run_player(mut player: Player) needs { Desktop } {
 }
 
 fn poll_player(mut player: Player, mut s: State, mut buffer: [u8]) -> bool needs { Desktop } {
-    run_player(mut player)
+    run_player(mut player, mut s)
     if player.opened.is_empty() { return false }
     let n = Desktop.poll_player(mut buffer)
     if n == 0 || n > buffer.len { return false }

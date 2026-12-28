@@ -97,7 +97,7 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, lines: Vec<Line>,
                 let type = type_of(size, face_for(lines[i].text, LYRICS), p.text)
                 let parts = broken(mut v, lines[i].text, type.font, width)
                 v.col_ix(i, ui.Box { h: px(parts.len().to_f32() * size * 1.3 + 8.0) }) { v =>
-                    for n in 0..parts.len() { v.stack_ix(n, ui.Box { h: px(size * 1.3) }) { v => words(mut v, "w", parts[n], width, size * 1.3, type) } }
+                    for n in 0..parts.len() { v.stack_ix(n, ui.Box { h: px(size * 1.3) }) { v => music_words(mut v, s, "w", parts[n], width, size * 1.3, type) } }
                 }
             }
         }
@@ -174,7 +174,7 @@ priv fn timed(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, lines: Vec<Line>,
                     let rows = parts[i - first]
                     let type = type_of(size, face_for(lines[i].text, LYRICS), p.text)
                     for n in 0..rows.len() {
-                        v.stack_ix(n, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: gap + n.to_f32() * size * 1.18 } }) { v => words(mut v, "w", rows[n], width + 8.0, size * 1.18, type) }
+                        v.stack_ix(n, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: gap + n.to_f32() * size * 1.18 } }) { v => music_words(mut v, s, "w", rows[n], width + 8.0, size * 1.18, type) }
                     }
                 }
             }

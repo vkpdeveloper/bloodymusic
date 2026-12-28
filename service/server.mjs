@@ -4,12 +4,12 @@ import { openArtwork } from "./artwork.mjs";
 import { readCookies, signIn } from "./browser.mjs";
 import { findBrowser, openProfile } from "./profile.mjs";
 import { Offline, Rejected, Session, hasAccount, openVault } from "./session.mjs";
-import { startAudio } from "./stream.mjs";
+import { CONNECTION, startAudio } from "./stream.mjs";
 
 const MAX_BODY = 512 * 1024;
 const ARTWORK_ROOM = 384 * 1024;
 const fieldBytes = {
-  account: 512, handle: 512, title: 1024, artist: 2048, heading: 1024, videoId: 128, error: 1024, query: 2048, completion: 1024,
+  account: 512, handle: 512, title: 1024, artist: 2048, album: 1024, heading: 1024, videoId: 128, error: 1024, query: 2048, completion: 1024,
 };
 // How many items the app takes from each list. A page's cards may be a whole playlist.
 const listCaps = { shelves: MAX_SHELVES, cards: MAX_CARDS, lyrics: 400 };
@@ -93,7 +93,7 @@ export async function run({ mode, sync }, {
 
   function connect(next) {
     session = next;
-    catalog = openCatalog({ request: (...args) => next.request(...args) }, { changed, retry });
+    catalog = openCatalog({ request: next.request.bind(next), reportPlay: next.reportPlay.bind(next) }, { changed, retry });
     changed();
   }
 
@@ -199,7 +199,7 @@ export async function run({ mode, sync }, {
     work = current;
   }
 
-  function command({ action, value = "" }) {
+  function command({ action, value = "", row }) {
     if (!action || typeof value !== "string") return;
     if (action === "signout") {
       const previous = work;
@@ -211,7 +211,9 @@ export async function run({ mode, sync }, {
       artwork.look(value);
       changed();
     } else if (catalog) {
-      catalog.command(action, value);
+      // Without a connection every song fails. Stay on this one instead of running through the list.
+      if (action === "failed" && audio.info(value)?.error === CONNECTION) return;
+      catalog.command(action, value, row);
       prepare();
     }
   }
@@ -220,7 +222,7 @@ export async function run({ mode, sync }, {
   let prepared = "";
   function prepare() {
     if (!catalog) return;
-    const ids = [catalog.snapshot().videoId, catalog.upcoming()];
+    const ids = [catalog.videoId, catalog.upcoming()];
     if (ids.join() === prepared) return;
     prepared = ids.join();
     for (const id of ids) if (id) audio.prepare(id);

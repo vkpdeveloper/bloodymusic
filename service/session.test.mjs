@@ -205,3 +205,47 @@ test("the saved login is private, replaced whole, and encrypted when there is a 
   assert.equal(key, undefined);
   assert.deepEqual(fs.readdirSync(directory), []);
 });
+
+test("play reports use the signed player, a fresh playback ID and only YouTube's playback endpoint", async t => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const plays = new Set();
+  let base = "https://s.youtube.com/api/stats/playback?test=1";
+  const server = createServer(async (req, res) => {
+    if (req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const data = JSON.parse(body);
+      assert.equal(data.videoId, "sample00001");
+      assert.equal(data.context.client.clientName, "WEB_REMIX");
+      assert.ok(req.headers.authorization);
+      res.end(JSON.stringify({ playbackTracking: { videostatsPlaybackUrl: { baseUrl: base } } }));
+    } else {
+      const query = new URL(req.url, "http://localhost").searchParams;
+      assert.equal(query.get("c"), "WEB_REMIX");
+      assert.equal(query.get("ver"), "2");
+      assert.equal(query.get("test"), "1");
+      assert.ok(req.headers.cookie);
+      assert.match(query.get("cpn"), /^[\w-]{16}$/);
+      plays.add(query.get("cpn"));
+      res.writeHead(204).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const transport = (address, options) => {
+    const url = new URL(address);
+    return fetch(`http://127.0.0.1:${server.address().port}${url.pathname}${url.search}`, options);
+  };
+  const session = new Session({ cookies: login, config }, { transport });
+  const report = () => session.reportPlay("sample00001", new AbortController().signal);
+  await report();
+  await report();
+  assert.equal(plays.size, 2);
+  for (base of ["http://s.youtube.com/api/stats/playback", "https://s.youtube.com.bad.invalid/api/stats/playback",
+    "https://music.youtube.com:5000/api/stats/playback", "https://user@s.youtube.com/api/stats/playback",
+    "https://s.youtube.com/other", undefined]) await report();
+  assert.equal(plays.size, 2);
+  assert.equal(session.expired, false);
+});

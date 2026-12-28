@@ -85,7 +85,7 @@ test "a slow picture gets a deadline, music never waits for playlists, and resiz
     advance_flight(mut s.arrival, f, false, true, 2, 3_460_000_000)
     assert !in_air(s) && s.names.len() == 2
     apply_live(mut s, Live { account: "Ada", playlists: fake_playlists(), settled: true })
-    assert s.names.len() == 11 && s.opened_at == 2 && s.opened.n == 1
+    assert s.names.len() == 12 && s.opened_at == 2 && s.opened.n == 1
 }
 
 test "reduced motion goes straight home and an ordinary flight stops asking for frames" {

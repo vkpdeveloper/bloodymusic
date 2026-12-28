@@ -9,6 +9,7 @@ struct Item {
     kind: str = "track"
     time: str = ""
     liked: bool = false
+    row: u64 = 0
 }
 
 @derive(std.Json)
@@ -37,6 +38,10 @@ struct Live {
     lyrics: Vec<Line> = []
     reading: bool = false
     playSerial: u64 = 0
+    playingRow: u64 = 0
+    playingFrom: str = ""
+    offset: u64 = 0
+    join: bool = false
     session: str = ""
     browser: str = ""
     account: str = ""
@@ -56,12 +61,14 @@ struct Live {
     queue: Vec<Item> = []
     title: str = ""
     artist: str = ""
+    album: str = ""
     cover: str = ""
     videoId: str = ""
     playing: bool = false
     position: f64 = 0.0
     duration: f64 = 0.0
     volume: f64 = 0.0
+    canNext: bool = false
     shuffle: bool = false
     repeat: str = ""
     error: str = ""
@@ -85,7 +92,7 @@ priv fn limit_items(mut items: Vec<Item>, limit: u64) {
 fn parse_live(bytes: [u8]) -> Option<Live> {
     if bytes.len > 512 * 1024 { return .None }
     let data = std.json.decode_bytes<Live>(bytes) catch { std.json.Bad { .. } => return .None }
-    if data.account.len > 512 || data.view.len > 64 || data.title.len > 1024 || data.artist.len > 2048 ||
+    if data.account.len > 512 || data.view.len > 64 || data.title.len > 1024 || data.artist.len > 2048 || data.album.len > 1024 ||
         data.heading.len > 1024 || data.error.len > 1024 || data.videoId.len > 128 { return .None }
     // Mirror the helper's bounds before turning the snapshot into rows.
     if data.avatar.len > 4096 || !data.avatar.starts_with("https://") { data.avatar = "" }
@@ -126,7 +133,7 @@ fn live_card(item: Item, second: u64 = 0) -> Card {
         parts[if second < parts.len() { second } else { 0 }].trim().clone()
     } else { item.subtitle.clone() }
     let cover = if item.cover.starts_with("https://") && item.cover.len <= 4096 { item.cover.clone() } else { "" }
-    Card { name: item.title.clone(), kind, note: move note, time: item.time.clone(), url: item.url.clone(), cover: move cover, liked: item.liked }
+    Card { name: item.title.clone(), kind, note: move note, time: item.time.clone(), url: item.url.clone(), cover: move cover, liked: item.liked, row: item.row }
 }
 
 /// The page on screen as one list, with the names of its shelves between.
@@ -134,12 +141,12 @@ priv fn page_rows(live: Live, url: str) -> Vec<Card> {
     let rows: Vec<Card> = if url == EXPLORE_URL {
         [page("New releases", NEW_URL), page("Charts", "${HOME_URL}charts"), page("Moods and genres", "${HOME_URL}moods_and_genres"), page("Podcasts", "${HOME_URL}podcasts")]
     } else if url == LIBRARY_URL {
-        [page("Playlists", "${HOME_URL}library/playlists"), page("Albums", "${HOME_URL}library/albums"), page("Artists", "${HOME_URL}library/artists"), page("Podcasts", "${HOME_URL}library/podcasts"), page("History", "${HOME_URL}history")]
+        [page("Playlists", "${HOME_URL}library/playlists"), page("Albums", "${HOME_URL}library/albums"), page("Artists", "${HOME_URL}library/artists"), page("Podcasts", "${HOME_URL}library/podcasts")]
     } else { [] }
     let second: u64 = if live.view == "artist" { 1 } else { 0 }
     for shelf in live.shelves {
         let name = shelf.name.trim()
-        if !name.is_empty() && name != live.heading && (live.shelves.len() > 1 || !rows.is_empty()) { rows.push(Card { name: name.clone(), kind: .Label }) }
+        if !name.is_empty() && (url == HISTORY_URL || name != live.heading && (live.shelves.len() > 1 || !rows.is_empty())) { rows.push(Card { name: name.clone(), kind: .Label }) }
         for item in shelf.cards { rows.push(live_card(item, second)) }
     }
     rows
@@ -160,6 +167,7 @@ fn account_changed(previous: Live, next: Live) -> bool {
 
 /// Forget everything that belongs to the listener who was here.
 priv fn clear_personal(mut s: State) {
+    s.profile = Profile {}
     s.trail.clear()
     s.rows.clear()
     s.queue.clear()
@@ -202,7 +210,27 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
         data.more = false
         data.loading = !failed
     } else { s.page_target = data.page }
-    let track_change = data.videoId != s.live.videoId && !data.videoId.is_empty()
+    // Long pages arrive in pieces. Each update repeats the last piece, so replace that suffix.
+    if !stale && data.offset > 0 && data.page == s.live.page {
+        let prefix = std.mem.take(mut s.live.shelves)
+        let keep = data.offset
+        let n: u64 = 0
+        while n < prefix.len() && keep > 0 {
+            if prefix[n].cards.len() > keep { prefix[n].cards.truncate(keep) }
+            keep -= prefix[n].cards.len()
+            n += 1
+        }
+        prefix.truncate(n)
+        for shelf in std.mem.take(mut data.shelves) {
+            if data.join && n > 0 {
+                for item in shelf.cards { prefix[n - 1].cards.push(item.clone()) }
+                data.join = false
+            } else { prefix.push(shelf.clone()) }
+        }
+        data.shelves = move prefix
+    }
+    s.from = data.playingFrom.clone()
+    let track_change = data.playSerial != s.live.playSerial && !data.videoId.is_empty()
     if track_change {
         s.was_title = s.live.title.clone()
         s.was_artist = s.live.artist.clone()
@@ -225,7 +253,8 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
             }
         }
         if s.place is .List && s.url == s.page_url { list_page(mut s, move rows) }
-    } else if s.place is .List && s.url == s.page_url && !s.live.loading && !stale && listed_before {
+        else if s.place is .Account && s.page_url == HISTORY_URL && s.live.view == "history" { profile_history(mut s, move rows) }
+    } else if s.place is .List && s.url == s.page_url && !s.live.loading && !stale && (listed_before || s.url == HISTORY_URL) {
         list_page(mut s, page_rows(s.live, s.page_url))
     }
     s.queue = [live_card(item) for item in s.live.queue]
@@ -234,14 +263,34 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
     list_names(mut s)
     if s.place is .Account {
         if s.live.account != "Signed in" { s.name = s.live.account.clone() }
-        account_rows(mut s)
     }
     refresh_picture(mut s, s.forward)
+}
+
+/// Asks for the songs after the ones already here. The page now has `rows` rows.
+fn ask_more(mut s: State, rows: u64) {
+    s.more_sent = rows
+    let count: u64 = 0
+    for shelf in s.live.shelves { count += shelf.cards.len() }
+    send(mut s, "more", "$count")
 }
 
 /// Shows a page's songs, keeping the listener on the same row while more arrive.
 priv fn list_page(mut s: State, move rows: Vec<Card>) {
     let first = s.rows.is_empty()
+    // A new group can add a heading above the selection. History can move the song itself.
+    if !s.open && s.place is .List && s.keys && s.sel is .Some(i) && i < s.rows.len() && s.rows[i].kind is .Song {
+        let row = s.rows[i].row
+        if i >= rows.len() || row != rows[i].row || rows[i].url != s.rows[i].url {
+            let id = watch_video_id(s.rows[i].url)
+            s.sel = .None
+            for j in 0..rows.len() {
+                if row != 0 && rows[j].row == row { s.sel = .Some(j) ; break }
+                if s.sel is .None && watch_video_id(rows[j].url) == id { s.sel = .Some(j) }
+            }
+            s.reveal_row = s.sel
+        }
+    }
     learn(mut s, rows)
     s.rows = move rows
     if first {

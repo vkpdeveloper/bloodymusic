@@ -9,6 +9,7 @@ priv const MAX_TEXTURES: u64 = 168
 /// size they are drawn at: the renderer has no mipmaps, so a large cover looks jagged as a thumbnail.
 struct Cover {
     bytes: Vec<u8>
+    serial: u64 = 0
     textures: [ui.ImageId; 3] = [ui.ImageId.none(); 3]
     ready: [bool; 3] = [false; 3]
     drawn: [std.cell.Cell<u64>; 3] = [std.cell.Cell.new(0u64), std.cell.Cell.new(0u64), std.cell.Cell.new(0u64)]
@@ -34,6 +35,7 @@ priv fn release_cover(mut sh: ui.Window, art: Cover) needs { ui.WindowHost } {
 }
 
 fn clear_covers(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
+    free_atlas(mut sh, mut s.atlas)
     let all = s.covers.values_view()
     for i in 0..all.len() { release_cover(mut sh, all[i]) }
     s.covers.clear()
@@ -43,9 +45,11 @@ fn clear_covers(mut sh: ui.Window, mut s: State) needs { ui.WindowHost } {
 fn receive_cover(mut sh: ui.Window, mut s: State, key: str, data: str) needs { ui.WindowHost } {
     if !key.starts_with("https://") || data.is_empty() { return }
     let bytes = std.enc.base64_decode_vec(data, .Standard) ?? return
+    s.cover_serial += 1
     if s.covers.index_of_opt(key) is .Some(i) {
         // Keep showing the old picture until the new one is decoded.
         let all = s.covers.values_view_mut()
+        all[i].serial = s.cover_serial
         all[i].bytes = move bytes
         all[i].ready = [false; 3]
         return
@@ -57,7 +61,7 @@ fn receive_cover(mut sh: ui.Window, mut s: State, key: str, data: str) needs { u
         if s.covers.remove(old) is .Some(art) { release_cover(mut sh, art) }
     }
     s.cover_order.push(key.clone())
-    let _ = s.covers.insert(key.clone(), Cover { bytes: move bytes })
+    let _ = s.covers.insert(key.clone(), Cover { bytes: move bytes, serial: s.cover_serial })
 }
 
 /// Crop to the centre square, as the website does with video thumbnails.
