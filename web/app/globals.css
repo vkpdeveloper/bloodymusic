@@ -1,0 +1,214 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-google-sans), sans-serif;
+  --color-blood: #d3040f;
+}
+
+@layer base {
+  html,
+  body {
+    @apply h-full overflow-hidden overscroll-none bg-black font-sans text-white;
+  }
+  button,
+  label,
+  a {
+    @apply cursor-pointer;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-4 outline-white;
+  }
+}
+
+@layer components {
+  .stage {
+    @apply fixed inset-0 overflow-hidden bg-black select-none;
+  }
+
+  /* The films are black at the edges, so they sit on the page at any size.
+     The floor stays at the same height above the bottom of the screen. */
+  .film {
+    --ratio: 16 / 9;
+    --height: min(100svh, 122vw * 9 / 16);
+    @apply absolute bottom-0 left-1/2 origin-bottom -translate-x-1/2;
+    aspect-ratio: var(--ratio);
+    height: var(--height);
+    transition: transform 900ms;
+  }
+  .film > *,
+  .film img {
+    @apply absolute inset-0 size-full;
+  }
+  .film > * {
+    @apply invisible;
+  }
+  [data-scene="home"][data-film="still"] picture,
+  [data-film="opening"] .opening,
+  [data-film="loop"] .loop {
+    @apply visible;
+  }
+  /* He sits three quarters of the way down. In a short window, lift him clear of the
+     downloads. tan(atan2()) turns two lengths into the plain number scale() needs. */
+  @media (min-aspect-ratio: 1/1) {
+    [data-scene="home"] .film {
+      transform: translateY(min(0px, 32.45svh - 17.55rem))
+        scale(min(1, tan(atan2((100svh - 13.25rem) / 0.755, var(--height)))));
+    }
+  }
+  @media (max-aspect-ratio: 1/1) {
+    .film {
+      --ratio: 9 / 16;
+      --height: min(100svh, 108vw * 16 / 9);
+    }
+  }
+
+  /* The door opens towards you, then everything goes dark. */
+  .door {
+    @apply absolute inset-0 grid size-full place-items-center overflow-hidden;
+    transition:
+      opacity 700ms ease-in 150ms,
+      visibility 0s 850ms;
+  }
+  .door video {
+    @apply absolute top-1/2 left-1/2 h-full max-w-none -translate-x-1/2 -translate-y-1/2;
+    aspect-ratio: 16 / 9;
+    transform-origin: 50% 45%;
+    transition: scale 850ms cubic-bezier(0.6, 0, 0.9, 0.4);
+  }
+  .door span {
+    @apply absolute inset-x-0 top-[9%] text-center text-[clamp(1.75rem,4.2vw,3.25rem)] tracking-tight;
+    transition: opacity 200ms;
+  }
+  .stage:not([data-scene="door"]) .door {
+    @apply invisible opacity-0;
+  }
+  .stage:not([data-scene="door"]) .door video {
+    scale: 4;
+  }
+  .stage:not([data-scene="door"]) .door span {
+    @apply opacity-0;
+  }
+
+  .skip {
+    @apply absolute bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 px-4 py-2 text-sm text-white/70 hover:text-white;
+  }
+
+  .downloads {
+    @apply absolute inset-x-0 bottom-[max(1.5rem,env(safe-area-inset-bottom))] mx-auto flex w-[min(100%-2.5rem,45rem)] flex-col-reverse items-center gap-3;
+  }
+  .downloads,
+  .sound {
+    @apply invisible opacity-0;
+    transition:
+      opacity 900ms,
+      visibility 0s;
+  }
+  [data-scene="home"] .downloads,
+  .stage:not([data-scene="door"]) .sound {
+    @apply visible opacity-100;
+  }
+
+  .platform {
+    @apply hidden w-full flex-col items-center gap-5;
+  }
+  .downloads:has([value="apple-silicon"]:checked) [data-platform="apple-silicon"],
+  .downloads:has([value="intel-mac"]:checked) [data-platform="intel-mac"],
+  .downloads:has([value="windows"]:checked) [data-platform="windows"],
+  .downloads:has([value="linux"]:checked) [data-platform="linux"] {
+    @apply flex;
+  }
+
+  .platforms {
+    @apply flex justify-center gap-5 text-sm whitespace-nowrap text-white/60;
+  }
+  .platforms label {
+    @apply relative py-1 hover:text-white has-checked:text-white has-focus-visible:outline-2 has-focus-visible:outline-offset-4 has-focus-visible:outline-white;
+  }
+  .platforms label:has(:checked)::after {
+    @apply absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-blood content-[""];
+  }
+  .platforms input {
+    @apply sr-only;
+  }
+
+  .download {
+    @apply relative rounded-full bg-blood px-8 py-3.5 text-lg;
+  }
+  .drips {
+    @apply absolute inset-x-8 top-[calc(100%-1px)] flex justify-between;
+  }
+  .drips i {
+    @apply h-2.5 w-1.5 origin-top rounded-b-full bg-blood;
+    transition: scale 500ms cubic-bezier(0.3, 0, 0.2, 1);
+  }
+  .drips i:nth-child(2) {
+    @apply mr-[22%] h-4;
+  }
+  .drips i:nth-child(3) {
+    @apply h-2;
+  }
+  .drips i:nth-child(4) {
+    @apply h-3.5;
+  }
+  .download:hover .drips i {
+    scale: 1 1.7;
+  }
+
+  .terminal {
+    @apply flex w-full flex-col items-center gap-2;
+  }
+  .command {
+    @apply flex max-w-full items-center gap-3 rounded-lg bg-white/8 px-3.5 py-2 text-left text-xs hover:bg-white/14;
+  }
+  .command code {
+    @apply min-w-0 flex-1 truncate font-mono text-white/80;
+  }
+  .help-link {
+    @apply text-sm text-white/70 underline decoration-white/30 underline-offset-4 hover:text-white;
+  }
+
+  .sound {
+    @apply absolute bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-5 flex items-center gap-3 text-left text-sm text-white/60 hover:text-white;
+  }
+  /* On a tall screen the bottom is taken by the downloads. */
+  @media (max-aspect-ratio: 1/1) {
+    .sound {
+      @apply top-[max(1.25rem,env(safe-area-inset-top))] bottom-auto;
+    }
+  }
+  .sound b {
+    @apply block font-normal text-white;
+  }
+
+  .help {
+    @apply m-auto w-[min(100%-2.5rem,27rem)] rounded-2xl bg-[#160203] p-7 text-white/80 backdrop:bg-black/70;
+  }
+  .help h2 {
+    @apply mb-4 text-2xl text-white;
+  }
+  .help ol {
+    @apply mb-5 list-decimal space-y-2.5 pl-5 marker:text-blood;
+  }
+  .help b {
+    @apply font-normal text-white;
+  }
+  .help li a {
+    @apply text-white underline underline-offset-4;
+  }
+  .help p {
+    @apply mt-4 text-sm text-white/60;
+  }
+  .settings {
+    @apply inline-block rounded-full bg-blood px-5 py-2.5 text-white;
+  }
+  .close {
+    @apply absolute top-4 right-5 p-2 text-sm text-white/60 hover:text-white;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage *,
+  .stage *::after {
+    transition: none !important;
+  }
+}
