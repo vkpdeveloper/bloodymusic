@@ -241,3 +241,22 @@ test "a still pointer leaves keyboard selection alone and moving away clears the
     feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
     assert s.sel is .Some(_) && !s.keys
 }
+
+test "the queue opens with the playing song at the top, by pointer or key" {
+    for keys in [false, true] {
+        let s = pretend()
+        let near = s.live.clone()
+        for _ in 0..3 { for item in s.live.queue { near.queue.push(item.clone()) } }
+        for i in 0..near.queue.len() { near.queue[i].row = i + 1 }
+        near.playingRow = 21
+        apply_live(mut s, move near)
+        let scene = opened(mut s, 1200.0, 720.0)
+        defer scene.close()
+        s.keys = keys
+        open_song(mut s, .Next, mut ui.Cmds.new<Msg>())
+        feed(mut scene, mut s, .Tick { now_ns: 9_100_000_000 })
+        feed(mut scene, mut s, .Tick { now_ns: 9_900_000_000 })
+        assert playing(s, s.queue[20]) && s.scrolled == 20.0 * row_height(s)
+        assert s.sel == if keys { .Some(20u64) } else { .None }
+    }
+}

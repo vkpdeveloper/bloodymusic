@@ -12,7 +12,7 @@ const song = { musicTwoRowItemRenderer: { title: "Example", navigationEndpoint: 
 
 // The app, the browser and YouTube, all pretend. The real session and catalog run in between.
 function fixture({ mode = "resume", remembered = false, session, cookies = login, unread = false } = {}) {
-  const f = { events: [], updates: [], commands: [], site: "in", api: () => ({ contents: [song] }), cookies, covers: [] };
+  const f = { events: [], wanted: [], updates: [], commands: [], site: "in", api: () => ({ contents: [song] }), cookies, covers: [] };
   const user = {
     directory: "/temporary/music", session: "/temporary/session", remembered,
     remember() { f.events.push("remember"); this.remembered = true; },
@@ -70,7 +70,7 @@ function fixture({ mode = "resume", remembered = false, session, cookies = login
       f.events.push("read");
       return f.read ? f.read(options) : f.cookies;
     },
-    audio: async () => ({ base: "http://127.0.0.1:9/key/", prepare: id => f.events.push("prepare " + id), info: () => f.info, close: () => f.events.push("audio closed") }),
+    audio: async () => ({ base: "http://127.0.0.1:9/key/", play: id => f.events.push("play " + id), want: songs => f.wanted.push(songs.map(({ id, audio }) => id + (audio ? "+" : ""))), info: () => f.info, close: () => f.events.push("audio closed") }),
     artwork: () => ({ take: () => f.covers.splice(0, 1), close() {} }),
     transport, retry: 5,
   });
@@ -196,7 +196,7 @@ test("play commands never wait for the network", async () => {
   for (const field of ["playing", "position", "volume"]) assert.ok(!(field in playing), field);
   f.quit();
   await running;
-  assert.ok(f.events.includes("prepare sample00002"));
+  assert.ok(f.events.includes("play sample00002"));
   assert.ok(!f.events.includes("read"));
 });
 
@@ -218,6 +218,31 @@ test("a lost connection stays on the song, one that cannot be played is skipped"
   await f.until(update => update.videoId === id(2));
   f.quit();
   await running;
+});
+
+test("the likeliest songs are prepared first: pointed at, next, previous, then the two after", async () => {
+  const f = fixture({ session: saved });
+  const ids = [1, 2, 3, 4, 5, 6].map(n => "queued0000" + n);
+  // The first song is in the list twice, so only the row says which one plays.
+  const list = [ids[1], ...ids];
+  f.api = path => path === "/browse" ? { contents: list.map(id => (
+    { musicTwoRowItemRenderer: { title: id, navigationEndpoint: { watchEndpoint: { videoId: id } } } })) } : {};
+  const running = f.start();
+  const { shelves: [{ cards }] } = await f.until(loaded);
+  f.send("open", cards[2].url, cards[2].row);
+  const playing = await f.until(({ queue, videoId }) => videoId === ids[1] && queue.length === 7);
+  assert.equal(playing.upNext, ids[2]);
+  f.send("soon", "sample00001");
+  while (f.wanted.at(-1)?.[0] !== "sample00001+") await delay(2);
+  assert.deepEqual(f.wanted.at(-1), ["sample00001+", ids[2] + "+", ids[0] + "+", ids[3], ids[4]]);
+  const count = f.wanted.length;
+  f.send("soon", "sample00001");
+  f.send("repeat", "one");
+  assert.equal((await f.until(({ repeat }) => repeat === "one")).upNext, ids[1]);
+  assert.equal(f.wanted.length, count + 1);
+  f.quit();
+  await running;
+  assert.equal(f.events.filter(event => event.startsWith("play ")).length, 1);
 });
 
 test("a result is sent at once although the app read the last update unnoticed", async () => {
@@ -335,7 +360,8 @@ test("the server plays every row across shelves, batches and lists sharing a son
       assert.ok(playing.queue.some(item => item.row === playing.playingRow && item.title === "Song " + n));
       assert.equal(playing.canNext, i < numbers.length - 1);
       if (playing.canNext) {
-        assert.equal(f.events.filter(event => event.startsWith("prepare ")).at(-1), "prepare " + id(numbers[i + 1]));
+        assert.equal(playing.upNext, id(numbers[i + 1]));
+        assert.ok(f.wanted.at(-1).includes(id(numbers[i + 1]) + "+"));
         f.send("ended", playing.videoId, serial);
       }
     }
@@ -355,6 +381,27 @@ test("the server plays every row across shelves, batches and lists sharing a son
   t.diagnostic("Long playlist: 100 through 299. All 200 in order, 8 batches of 25, stopped.");
   await through(await open("left", 3), [5, 6, 7]);
   await through(await open("right", 4), [6, 8, 9]);
-  assert.ok(!f.events.includes("prepare " + id(999)));
+  assert.ok(!f.wanted.flat().some(song => song.startsWith(id(999))));
   t.diagnostic("Shared song: 5, 6, 7 then 6, 8, 9. Both lists stopped. All 211 plays checked.");
+});
+
+test("the menu sends its own reply over the existing connection and quits with the desktop", async () => {
+  const f = fixture({ session: saved });
+  const running = f.start();
+  const home = await f.until(loaded);
+  f.send("menuList", "https://music.youtube.com/playlist?list=LM", 3);
+  const list = await f.until(update => update.session === "menu" && update.page === 3);
+  assert.equal(list.view, undefined);
+  assert.equal(list.found[0].title, "Example");
+  f.send("open", list.found[0].url, list.found[0].row);
+  const playing = await f.until(update => update.videoId === "sample00001");
+  assert.equal(playing.page, home.page);
+  assert.equal(playing.view, home.view);
+  assert.equal(playing.playingFrom, "https://music.youtube.com/playlist?list=LM");
+  f.send("menuFind", "Example", 4);
+  const search = await f.until(update => update.session === "menu" && update.page === 4);
+  assert.equal(search.found[0].title, "Example");
+  f.quit();
+  await running;
+  assert.equal(f.events.filter(event => event === "audio closed").length, 1);
 });

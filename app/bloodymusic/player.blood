@@ -21,6 +21,10 @@ enum PlayerCall {
     Stop
 }
 
+// How long the listener stays on a song before it is prepared. While typing, the best match changes with every letter.
+const REST_NS: u64 = 40_000_000
+const TYPING_NS: u64 = 250_000_000
+
 // Give immediate skips five seconds before reporting a play.
 const HISTORY_MS: u64 = 5000
 
@@ -32,6 +36,16 @@ struct Player {
     // A clicked song that is already playing, until the helper reports it.
     requested: str = ""
     requested_row: u64 = 0
+    // The app went on to that song by itself. If the helper chose another one, that one plays.
+    guessed: bool = false
+    // The song that follows, once the helper has said so for the one that is playing.
+    next: str = ""
+    // The songs the system's player has loaded ahead: the next one and the one pointed at.
+    loaded: [str; 2] = ["", ""]
+    // The song the listener is on, since when, and whether the helper knows.
+    pointed: str = ""
+    since: u64 = 0
+    told: bool = false
     serial: u64 = 0
     track: u64 = 0
     jumped: bool = false
@@ -46,7 +60,7 @@ struct Player {
 }
 
 fn close_player(mut player: Player) needs { Desktop } {
-    if !player.opened.is_empty() { let _ = Desktop.control(4, 0) }
+    if !player.opened.is_empty() || !player.loaded[0].is_empty() || !player.loaded[1].is_empty() { let _ = Desktop.control(4, 0) }
     player = Player { track: player.track, level: player.level, muted: player.muted }
 }
 
@@ -57,6 +71,7 @@ priv fn play_video(mut player: Player, id: str, start: u64) -> bool {
     player.sampling = false
     player.jumped = start != 0
     player.opened = id.clone()
+    player.next = ""
     // Show the song as playing right away.
     player.event = PlayerEvent { position: start, playing: true, buffering: true }
     player.calls.clear()
@@ -73,11 +88,27 @@ fn player_command(mut player: Player, command: Command) -> bool {
             if play_video(mut player, id, 0) {
                 player.requested = id.clone()
                 player.requested_row = if command.action == "radio" { 0 } else { command.row }
-            }
+            } else { player.requested = "" }
+            player.guessed = false
             return false
         }
-        "next" | "previous" | "ended" | "failed" | "play" => {
-            player.requested = ""
+        "next" | "ended" => {
+            // When one song repeats, only its end leads back to it.
+            let next = player.next.clone()
+            if !(command.action == "next" && next == player.opened) && play_video(mut player, next, 0) {
+                player.requested = move next
+                player.requested_row = 0
+            }
+            player.guessed = true
+            return false
+        }
+        "previous" | "failed" | "play" => {
+            player.guessed = true
+            return false
+        }
+        // The song that follows may be another one now.
+        "add" | "nextInQueue" | "remove" | "shuffle" | "repeat" => {
+            player.next = ""
             return false
         }
         "stop" => {
@@ -144,12 +175,19 @@ fn show_player(player: Player, mut data: Live) {
 
 fn player_update(mut player: Player, mut data: Live) {
     // Updates about the login alone carry no playback state.
-    if !data.audio.is_empty() { player.audio = data.audio.clone() }
+    if !data.audio.is_empty() && data.audio != player.audio {
+        player.audio = data.audio.clone()
+        player.loaded = ["", ""]
+    }
     if !data.audio.is_empty() && data.playSerial != player.serial {
         player.serial = data.playSerial
-        if player.requested.is_empty() { let _ = play_video(mut player, data.videoId, 0) }
+        if player.requested.is_empty() || player.guessed && player.requested != data.videoId {
+            player.requested = ""
+            let _ = play_video(mut player, data.videoId, 0)
+        }
         if player.requested == data.videoId && (player.requested_row == 0 || player.requested_row == data.playingRow) { player.requested = "" }
     }
+    if !data.audio.is_empty() && player.requested.is_empty() && data.videoId == player.opened { player.next = data.upNext.clone() }
     show_player(player, mut data)
     // The helper can say why a song failed. The native player only knows that it did.
     if data.error.is_empty() { data.error = player.event.error.clone() }
@@ -201,17 +239,52 @@ fn run_player(mut player: Player, mut s: State) needs { Desktop } {
     for call in std.mem.take(mut player.calls) {
         match call {
             .Play(start) => {
+                for i in 0u64..2 { if player.loaded[i] == player.opened { player.loaded[i] = "" } }
                 if Desktop.play(std.bytes.of_str("${player.audio}${player.opened}.m4a"), start) == 0 {
                     player_event(mut player, mut s, PlayerEvent { error: "Could not play this song." })
                 }
             }
-            .Stop => { let _ = Desktop.control(4, 0) }
+            .Stop => {
+                let _ = Desktop.control(4, 0)
+                player.loaded = ["", ""]
+            }
             .Pause => { let _ = Desktop.control(0, 0) }
             .Resume => { let _ = Desktop.control(1, 0) }
             .Seek(position) => { let _ = Desktop.control(2, position) }
             .Volume(level) => { let _ = Desktop.control(3, level) }
         }
     }
+}
+
+fn pointed_song(s: State) -> str {
+    let rows = listed(s)
+    let .Some(i) = s.sel else { return "" }
+    if i < rows.len() && rows[i].kind is .Song { watch_video_id(rows[i].url) } else { "" }
+}
+
+priv fn load_ahead(mut player: Player, slot: u64, id: str) needs { Desktop } {
+    if player.loaded[slot] == id || id == player.opened && slot == 1 { return }
+    player.loaded[slot] = id.clone()
+    let _ = Desktop.load(slot, std.bytes.of_str(if id.is_empty() { "" } else { "${player.audio}$id.m4a" }))
+}
+
+/// Gets the songs ready that are likely to be played: the next one, and the one the listener rests on.
+fn prepare_songs(mut player: Player, s: State, now: u64) needs { Desktop } {
+    if player.audio.is_empty() || !(s.gate is .In) { return }
+    // The next song waits until this one plays.
+    if player.event.playing && !player.event.buffering { load_ahead(mut player, 0, player.next) }
+    let id = pointed_song(s)
+    if id != player.pointed {
+        player.pointed = move id
+        player.since = now
+        player.told = false
+        return
+    }
+    let typing = s.place is .Find && !s.open && s.keys
+    if player.told || id.is_empty() || now < player.since + (if typing { TYPING_NS } else { REST_NS }) { return }
+    player.told = true
+    let _ = Desktop.send(std.json.encode(Command { action: "soon", value: id.clone() }))
+    load_ahead(mut player, 1, id)
 }
 
 fn poll_player(mut player: Player, mut s: State, mut buffer: [u8]) -> bool needs { Desktop } {

@@ -27,9 +27,18 @@ function songFile(length) {
   return { bytes: Buffer.concat([header, index, audio]), header: header.length, index: header.length + index.length };
 }
 
-async function setup(t, { length = CHUNK * 3 + 1000, media, status, guests = ["one"] } = {}) {
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(check) {
+  for (let i = 0; !check(); i++) {
+    assert.ok(i < 400, "never happened: " + check);
+    await pause(5);
+  }
+}
+const name = (i) => "song" + String(i).padStart(7, "0");
+
+async function setup(t, { length = CHUNK * 3 + 1000, media, status, lookup, refuse, guests = ["one"] } = {}) {
   const file = songFile(length);
-  const seen = { pages: 0, lookups: [], ranges: [], cookies: [] };
+  const seen = { pages: 0, songs: [], parts: [], lookups: [], ranges: [], cookies: [] };
   const upstream = http.createServer(async (request, response) => {
     const [, host, rest] = /^\/([^/]+)(.*)$/.exec(request.url);
     if (request.headers.cookie) seen.cookies.push(request.headers.cookie);
@@ -38,6 +47,9 @@ async function setup(t, { length = CHUNK * 3 + 1000, media, status, guests = ["o
     } else if (host === "www.youtube.com") {
       const guest = request.headers["x-goog-visitor-id"];
       const { videoId } = await json(request);
+      seen.songs.push(videoId);
+      await lookup?.(videoId);
+      if (refuse?.(videoId)) return response.writeHead(429).end();
       if (videoId === SONG) seen.lookups.push(guest);
       const player = {
         playabilityStatus: status?.[videoId] ?? { status: "OK" }, videoDetails: { videoId, lengthSeconds: "15" },
@@ -51,6 +63,7 @@ async function setup(t, { length = CHUNK * 3 + 1000, media, status, guests = ["o
     } else {
       const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range).map(Number);
       const query = new URL(rest, "http://media").searchParams;
+      if (start !== length - 1) seen.parts.push(`${query.get("id")} ${start / CHUNK}`);
       if (query.get("id") === SONG && start !== length - 1) seen.ranges.push(start);
       const body = file.bytes.subarray(start, end + 1);
       const headers = { "Content-Range": `bytes ${start}-${end}/${length}`, "Content-Length": body.length };
@@ -69,6 +82,10 @@ async function setup(t, { length = CHUNK * 3 + 1000, media, status, guests = ["o
     close() {},
   };
   const audio = await startAudio({ connections });
+  // The first lookup only opens the connections.
+  await until(() => seen.songs.length);
+  await pause(20);
+  seen.songs.length = 0;
   t.after(() => {
     audio.close();
     upstream.close();
@@ -177,15 +194,182 @@ test("stops downloading a long recording when the player leaves", async (t) => {
   assert.equal(seen.ranges.length, count);
 });
 
-test("prepares only the start of a song", async (t) => {
+test("prepares only the start of a song, or only its address", async (t) => {
   const { audio, seen, get } = await setup(t);
-  audio.prepare(SONG);
-  audio.prepare("../../../../");
-  while (!audio.info(SONG).duration || !seen.ranges.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  audio.want([{ id: SONG, audio: true }, { id: name(1), audio: false }, { id: "../../../../", audio: true }]);
+  await until(() => audio.info(name(1))?.duration && seen.ranges.length);
+  await pause(30);
   await buffer(await get(undefined, { range: "bytes=0-99" }));
-  assert.equal(seen.lookups.length, 1);
-  assert.equal(seen.ranges.filter((start) => start === 0).length, 1);
+  audio.want([{ id: name(1), audio: false }, { id: SONG, audio: true }]);
+  await pause(30);
+  assert.deepEqual(seen.songs.sort(), [SONG, name(1)]);
+  assert.deepEqual(seen.parts, [`${SONG} 0`]);
   assert.equal(audio.info("../../../../"), undefined);
+});
+
+test("a press overtakes songs that are being prepared, and dropped ones are never looked up", async (t) => {
+  const gate = Promise.withResolvers();
+  const { audio, seen, get } = await setup(t, { lookup: (id) => id !== SONG && id !== "dQw4w9WgXcQ" && gate.promise });
+  audio.want([1, 2, 3, 4, 5].map((i) => ({ id: name(i), audio: true })));
+  await until(() => seen.songs.length === 2);
+  assert.equal((await get(`${SONG}.m3u8`)).statusCode, 200);
+  assert.deepEqual(seen.songs, [name(1), name(2), SONG]);
+  audio.want([{ id: name(9), audio: false }]);
+  gate.resolve();
+  await until(() => audio.info(name(9))?.duration);
+  assert.deepEqual(seen.songs, [name(1), name(2), SONG, name(9)]);
+});
+
+test("a press on a song that is being prepared shares its lookup and outlives its failure", async (t) => {
+  let refusals = 1;
+  const { audio, file, seen, get } = await setup(t, { lookup: () => pause(30), refuse: (id) => id === SONG && refusals-- > 0 });
+  audio.want([{ id: SONG, audio: true }]);
+  await until(() => seen.songs.length);
+  assert.ok((await buffer(await get())).equals(file));
+  assert.equal(seen.songs.length, 2);
+  assert.equal(audio.info(SONG).error, undefined);
+});
+
+test("looks up at most twenty unpressed songs a minute, apart from the next one", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { audio, seen, get } = await setup(t);
+  audio.want(Array.from({ length: 30 }, (_, i) => ({ id: name(i), audio: false })));
+  await until(() => seen.songs.length === 20);
+  await pause(50);
+  assert.equal(seen.songs.length, 20);
+  // The next song and a press are never refused.
+  audio.want([{ id: name(29), audio: true }, { id: name(39), audio: true, next: true }]);
+  await until(() => audio.info(name(39))?.duration);
+  assert.equal(seen.songs.length, 21);
+  assert.equal((await get(`${SONG}.m3u8`)).statusCode, 200);
+  t.mock.timers.tick(61_000);
+  audio.want([{ id: name(40), audio: true }]);
+  await until(() => audio.info(name(40))?.duration);
+  assert.equal(new Set(seen.songs).size, seen.songs.length);
+});
+
+test("prepares nothing for a while after a refusal, longer each time, but still plays what is pressed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { audio, seen, get } = await setup(t, { refuse: (id) => id.startsWith("song") });
+  const attempt = async (i) => {
+    const before = seen.songs.length;
+    audio.want([{ id: name(i), audio: true }]);
+    await pause(30);
+    return seen.songs.length - before;
+  };
+  assert.equal(await attempt(1), 1);
+  assert.equal(await attempt(2), 0);
+  assert.equal((await get(`${SONG}.m3u8`)).statusCode, 200);
+  t.mock.timers.tick(61_000);
+  assert.equal(await attempt(3), 1);
+  t.mock.timers.tick(61_000);
+  assert.equal(await attempt(4), 0);
+  t.mock.timers.tick(60_000);
+  assert.equal(await attempt(5), 1);
+});
+
+test("a refusal partway through a song still gets the next song ready, and only that one", async (t) => {
+  const gate = Promise.withResolvers();
+  let working = true;
+  const { audio, seen } = await setup(t, {
+    guests: ["one", "two", "three"], refuse: (id) => !working && id !== SONG,
+    media: async ({ response, start, end, query }) => {
+      if (query.get("id") !== SONG || start !== CHUNK || end === start) return;
+      await gate.promise;
+      return query.get("guest") === "one" && response.writeHead(403).end();
+    },
+  });
+  audio.play(SONG);
+  await until(() => seen.ranges.length === 2);
+  const songs = (i) => [{ id: name(i), audio: true, next: true }, { id: name(i + 1), audio: false }];
+  audio.want(songs(1));
+  await until(() => audio.info(name(2))?.duration);
+  seen.songs.length = seen.parts.length = 0;
+  gate.resolve();
+  await until(() => seen.songs.includes(name(1)));
+  await pause(30);
+  assert.deepEqual(seen.songs.sort(), [SONG, name(1)]);
+  audio.want(songs(3));
+  await until(() => seen.parts.includes(`${name(3)} 0`));
+  // A refused lookup stops that too.
+  working = false;
+  audio.want(songs(5));
+  await until(() => seen.songs.includes(name(5)));
+  await pause(20);
+  audio.want(songs(7));
+  await pause(30);
+  assert.deepEqual(seen.songs.sort(), [SONG, name(1), name(3), name(5)]);
+});
+
+test("one bad guest session at launch does not keep songs from being prepared", async (t) => {
+  const refused = ({ response, query }) => query.get("guest") === "bad" && response.writeHead(403).end();
+  const { audio, seen } = await setup(t, { guests: ["bad", "good"], media: refused });
+  audio.want([{ id: SONG, audio: true }]);
+  await until(() => seen.ranges.length);
+  assert.deepEqual(seen.lookups, ["good"]);
+});
+
+test("the early list waits for a prepared song and never looks one up by itself", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let working = true;
+  const { audio, seen, get } = await setup(t, { lookup: () => pause(20), refuse: () => !working });
+  const list = await get(`early/${SONG}.m3u8`);
+  assert.equal(list.statusCode, 200);
+  assert.match(await text(list), /BYTERANGE="12@0"\n[^]*\n\.\.\/aaaaaaaaaaa\.m4a\n/);
+  assert.deepEqual(seen.parts, [`${SONG} 0`]);
+  assert.equal((await get(`early/${SONG}.m4a`)).statusCode, 404);
+  working = false;
+  assert.equal((await get(`early/${name(1)}.m3u8`)).statusCode, 503);
+  assert.equal((await get(`early/${name(2)}.m3u8`)).statusCode, 503);
+  assert.deepEqual(seen.songs, [SONG, name(1)]);
+  audio.close();
+});
+
+test("an expired address is looked up again before the song is prepared", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { audio, seen } = await setup(t);
+  const want = () => audio.want([{ id: SONG, audio: false }]);
+  want();
+  await until(() => audio.info(SONG)?.duration);
+  want();
+  await pause(20);
+  assert.equal(seen.songs.length, 1);
+  t.mock.timers.tick(3600_000);
+  want();
+  await until(() => seen.songs.length === 2);
+});
+
+test("prepared songs stay within the memory limit and never push out the playing one", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { audio, file, seen, get } = await setup(t, { length: CHUNK * 4 });
+  audio.play(SONG);
+  await until(() => seen.ranges.length === 4);
+  for (let i = 0; i < 270; i += 10) {
+    t.mock.timers.tick(3600_000);
+    audio.want(Array.from({ length: 10 }, (_, n) => ({ id: name(i + n), audio: true })));
+    await until(() => seen.parts.length === 4 + i + 10);
+  }
+  await pause(20);
+  const parts = seen.parts.length;
+  audio.play(SONG);
+  assert.ok((await buffer(await get(undefined, { range: "bytes=0-" }))).equals(file));
+  assert.equal(seen.parts.length, parts);
+  // The first prepared one is gone.
+  audio.want([{ id: name(0), audio: true }]);
+  await until(() => seen.parts.length > parts);
+});
+
+test("quick presses load only the last song to its end, and a seek decides what loads next", async (t) => {
+  const length = CHUNK * 20;
+  const { audio, seen, get } = await setup(t, { length, media: async () => { await pause(10); } });
+  for (const i of [1, 2, 3]) audio.play(name(i));
+  audio.play(SONG);
+  await until(() => seen.ranges.length === 2);
+  await buffer(await get(undefined, { range: `bytes=${CHUNK * 10}-${CHUNK * 10 + 9}` }));
+  await until(() => seen.ranges.length === 20);
+  assert.deepEqual(new Set(seen.ranges).size, 20);
+  assert.ok(seen.ranges.indexOf(CHUNK * 12) < seen.ranges.indexOf(CHUNK * 5), String(seen.ranges.map((at) => at / CHUNK)));
+  assert.ok(!seen.parts.some((part) => /^song/.test(part) && !part.endsWith(" 0")), String(seen.parts));
 });
 
 test("explains songs that cannot play", async (t) => {

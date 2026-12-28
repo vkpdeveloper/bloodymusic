@@ -16,6 +16,9 @@ const libraries = {
 const origin = "https://music.youtube.com";
 export const MAX_SHELVES = 30;
 export const MAX_CARDS = 200;
+const REPLAY_MIX = "VLRDTMAK5uy_nilrsVWxrKskY0ZUpVZ3zpB0u4LwWTVJ4";
+const HISTORY_LIMIT = 384;
+const HISTORY_INTERVAL = 30_000;
 // A page kept in memory this long is asked for again.
 const FRESH = 30 * 60 * 1000;
 // Nothing went wrong when these have nowhere to go.
@@ -50,6 +53,12 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
   // Bridge only the short delay before a play reaches the account.
   const recent = new Map();
 
+  let keptHistory, refreshing, afterPlay;
+  let reportedDuringRefresh = false;
+  let historySerial = 0;
+  let refreshAt = 0;
+  let replayAt = 0;
+  const ranks = new Map();
   const cache = new Map(); // key -> { result, at }
   let profile = { account: "Signed in" };
   let playlists = [];
@@ -62,6 +71,7 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
   const displayed = new Set();
   let search = { query: "", found: [], completion: "", finding: false };
   let starting = 0;
+  let menu, menuReply;
 
   // A lost connection never ends a session or a page. Keep trying while the answer is wanted.
   async function persist(load, wanted, offline = () => {}) {
@@ -112,7 +122,8 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     }
   }
 
-  function history(shelves, serial) {
+  function history(data, serial) {
+    const { shelves } = data;
     const first = shelves[0];
     pruneRecent(serial);
     // An older occurrence further down Today can be a replay. Keep it
@@ -123,6 +134,18 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
         if (recent.get(video(card.url)).preview) break;
         recent.delete(video(card.url));
       }
+    }
+    // A local play also moves the paging boundary. Keep the order that an
+    // already painted row refers to, just like a page replaced by a refresh.
+    if (data === page && data === keptHistory) {
+      const order = Array.from(recent.values(), entry => entry.card.row).join(",");
+      if (data.order !== undefined && data.order !== order) {
+        const saved = data.shown.map(shelf => ({ ...shelf, cards: shelf.cards.slice() }));
+        remember({ ...data, shelves: saved, shown: undefined, extending: undefined, seen: new Set(data.seen) }, data.url);
+        data.historyId = ++historySerial;
+        requested = offset = 0;
+      }
+      data.order = order;
     }
     if (!recent.size) return shelves;
     const cards = [...recent.values()].reverse().map(entry => entry.card);
@@ -142,14 +165,106 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     return { ...data, view, room };
   }
 
+  function recording(card) {
+    const artist = card.subtitle?.split(" • ", 1)[0];
+    return artist && (card.title + "\n" + artist).toLowerCase();
+  }
+
+  // Mixes can continue indefinitely. Only the first answer is a ranking.
+  async function replayMix() {
+    if (Date.now() < replayAt) return;
+    replayAt = Date.now() + FRESH;
+    try {
+      const response = await request("/browse", { browseId: REPLAY_MIX });
+      if (!active) return;
+      const songs = models.browse(response, "playlist").shelves.flatMap(shelf => shelf.cards)
+        .filter(card => video(card.url)).slice(0, 100);
+      ranks.clear();
+      for (const [i, card] of songs.entries()) {
+        for (const key of [video(card.url), recording(card)]) {
+          if (key && !ranks.has(key)) ranks.set(key, i + 1);
+        }
+      }
+      if (page.view === "history") {
+        requested = offset = 0;
+        changed();
+      }
+    } catch { /* Replay Mix is optional. */ }
+  }
+
+  function ranked(card) {
+    const replay = ranks.get(video(card.url)) ?? ranks.get(recording(card)) ?? 0;
+    return { ...tracks.rated(card), replay };
+  }
+
+  // Share the first answer immediately on a cold open. On refresh, finish the
+  // continuation before replacing a working page, including its playback rows.
+  function refreshHistory() {
+    if (!active) return;
+    if (refreshing) return refreshing;
+    if (keptHistory && Date.now() < refreshAt) return;
+    clearTimeout(afterPlay);
+    refreshAt = Date.now() + HISTORY_INTERVAL;
+    const first = request("/browse", { browseId: pages.history })
+      .then(response => batch(response, "history"));
+    refreshing = first;
+    if (!replayAt) void replayMix();
+    first.then(async data => {
+      if (!active) return;
+      const previous = keptHistory;
+      // An unchanged first batch needs neither new row numbers nor another trip for older days.
+      data.firstSize = MAX_TRACKS - data.room;
+      data.hadMore = !!data.continuation;
+      if (previous?.firstSize === data.firstSize && previous.hadMore === data.hadMore && previous.ready &&
+          data.shelves.every((shelf, i) => shelf.name === previous.shelves[i]?.name &&
+            shelf.cards.every((card, j) => {
+              const old = previous.shelves[i].cards[j];
+              return old && card.url === old.url && card.title === old.title && card.subtitle === old.subtitle &&
+                card.cover === old.cover && card.time === old.time && card.liked === old.liked;
+            }))) return;
+      data.historyId = ++historySerial;
+      if (!previous) keptHistory = data;
+      while (active && data.continuation && MAX_TRACKS - data.room < HISTORY_LIMIT) {
+        const room = data.room;
+        if (!await more(data, true) || room === data.room) return;
+      }
+      data.ready = true;
+      if (!active || !previous) return;
+      if (previous.shown) previous.shelves = previous.shown;
+      keptHistory = data;
+      if (page === previous) {
+        remember(data, page.url);
+        page = data;
+        requested = offset = 0;
+        changed();
+      }
+    }).catch(() => {}).finally(() => {
+      refreshing = undefined;
+      if (reportedDuringRefresh) reported();
+    });
+    return first;
+  }
+
+  function reported() {
+    if (!active || (!refreshing && !keptHistory)) return;
+    reportedDuringRefresh = !!refreshing;
+    if (refreshing) return;
+    clearTimeout(afterPlay);
+    if (Date.now() >= refreshAt) void refreshHistory();
+    else afterPlay = setTimeout(refreshHistory, refreshAt - Date.now()).unref();
+  }
+
   function load(target) {
+    if (target.view === "history") return keptHistory ? Promise.resolve(keptHistory) : refreshHistory();
     const key = JSON.stringify(target);
     const held = cache.get(key);
     if (held && Date.now() - held.at < FRESH) return held.result;
     const { view, query, browseId, params } = target;
     const result = query ? request("/search", { query }).then(models.results)
       : request("/browse", { browseId, params }).then(response => batch(response, view));
-    if (view === "history") return result;
+    if (view === "home") result.then(() => {
+      if (active && !keptHistory) void refreshHistory();
+    }, () => {});
     cache.delete(key);
     cache.set(key, { result, at: Date.now() });
     if (cache.size > 64) cache.delete(cache.keys().next().value);
@@ -162,21 +277,22 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
   }
 
   // Scrolling and playback share the request and the cached rows, even after navigation.
-  function more(target) {
+  function more(target, background = false) {
     if (!target.continuation) return;
-    return target.extending ??= append(target).finally(() => {
+    return target.extending ??= append(target, background).finally(() => {
       target.extending = undefined;
       if (playingPage === target) prefetch();
       changed();
     });
   }
 
-  async function append(target) {
+  async function append(target, background) {
     const token = target.continuation;
     let rows = [];
     try {
       const response = await persist(() => request("/browse", { continuation: token }),
-        () => page === target || playingPage === target);
+        () => !background && (page === target || playingPage === target || menu?.data === target));
+      if (!active) return false;
       const next = batch(response, target.view, target.room);
       rows = next.shelves.flatMap(shelf => shelf.cards);
       const last = target.shelves.at(-1);
@@ -193,7 +309,7 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
       target.seen.add(token);
       target.continuation = target.seen.has(next.continuation) ? "" : next.continuation;
     } catch (error) {
-      if (error instanceof Offline) return false;
+      if (background || error instanceof Offline) return false;
       target.continuation = "";
     }
     if (page === target && rows.length) offset = requested;
@@ -208,12 +324,23 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     if (displayed.size > 64) displayed.delete(displayed.values().next().value);
   }
 
-  function navigate(target, url = origin + "/") {
+  function savedHistory(id) {
+    if (id) return [...displayed].find(data => data.historyId === id);
+  }
+
+  function navigate(target, url = origin + "/", row = 0) {
     if (!target?.browseId) return false;
     const current = ++revision;
-    const loading = page = { view: target.view, heading: "", shelves: [], loading: true, url };
     requested = offset = 0;
-    const wanted = () => revision === current || playingPage === loading;
+    if (target.view === "history") void replayMix();
+    if (target.view === "history" && keptHistory) {
+      page = savedHistory(row) ?? keptHistory;
+      remember(page, url);
+      void refreshHistory();
+      return true;
+    }
+    const loading = page = { view: target.view, heading: "", shelves: [], loading: true, url };
+    const wanted = () => active && (revision === current || playingPage === loading);
     persist(() => load(target), wanted, () => {
       issue = "Could not reach YouTube Music. Trying again.";
       changed();
@@ -234,6 +361,7 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
         void more(data);
       }
     }, () => {
+      if (!active) return;
       if (playingPage === loading) tracks.extend([], false);
       if (revision !== current) return;
       page.loading = false;
@@ -268,14 +396,58 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     return true;
   }
 
+  // The menu has its own cursor. Only its answer crosses the bridge, so even a
+  // very long list leaves the window's snapshot and its byte budget alone.
+  async function browseMenu(action, value, page) {
+    const moreRows = action === "menuMore";
+    if (moreRows && (!menu || menu.page !== page)) return;
+    if (!moreRows) {
+      menuReply = undefined;
+      menu = value ? { page, url: action === "menuList" ? value : "" } : undefined;
+      if (!menu) return;
+    }
+    const current = menu;
+    const wanted = () => active && current === menu;
+    const offset = moreRows ? Number(value) : 0;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_TRACKS) return;
+    try {
+      if (!moreRows) {
+        const target = current.url ? route(value) : { view: "search", query: value.trim().slice(0, 300) };
+        if (!target?.browseId && !target?.query) throw new Error();
+        const result = await load(target);
+        if (!wanted()) return;
+        if (current.url) current.data = result;
+        else current.found = result.filter(item => video(item.url)).map(tracks.number);
+      }
+      const data = current.data;
+      const rows = () => current.found ?? shelves(data).flatMap(shelf => shelf.cards)
+        .filter(item => item.url.length <= 4096 && (video(item.url) || route(item.url)?.browseId));
+      let items = rows();
+      while (offset >= items.length && data?.continuation) {
+        if (!await more(data) || !wanted()) return;
+        items = rows();
+      }
+      const found = items.slice(offset, offset + 40).map(({ title, subtitle, url, row, kind }) =>
+        ({ title, subtitle, url, row, kind }));
+      menuReply = { session: "menu", page, offset, found, more: offset + found.length < items.length || !!data?.continuation };
+    } catch {
+      if (!wanted()) return;
+      menuReply = { session: "menu", page, offset, error: "Could not load songs. Try again." };
+    }
+    changed();
+  }
+
   function shelves(data) {
-    return data.view === "history" ? history(data.shelves, tracks.snapshot(0).playSerial) : data.shelves;
+    if (data.view !== "history" || (data.historyId && data !== keptHistory)) return data.shelves;
+    data.shown = history(data, tracks.snapshot(0).playSerial);
+    return data.shown;
   }
 
   function pageFor(value, row) {
     const contains = data => shelves(data).some(shelf => shelf.cards.some(item =>
       (!row || row === item.row) && item.url === value));
     if (contains(page)) return page;
+    if (row && menu?.data && contains(menu.data)) return menu.data;
     if (row) return [...displayed].reverse().find(contains);
   }
 
@@ -309,8 +481,10 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     if (action === "more") {
       const count = Number(value);
       if (!Number.isSafeInteger(count) || count < 0 || count > MAX_TRACKS) return false;
+      if (row && page.view === "history") page = savedHistory(row) ?? page;
       requested = count;
-      if (count && count < MAX_TRACKS - page.room) offset = count;
+      const size = page.view === "history" ? shelves(page).reduce((n, shelf) => n + shelf.cards.length, 0) : MAX_TRACKS - page.room;
+      if (count && count < size) offset = count;
       else void more(page);
       return true;
     }
@@ -321,13 +495,14 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
       return true;
     }
     if (action === "play") return play(target, value);
-    if (action === "open" && target?.view !== "track") return navigate(target, value);
+    if (action === "open" && target?.view !== "track") return navigate(target, value, row);
     if (["open", "radio", "jump", "next", "previous"].includes(action)) starting++;
     let items = [];
     if (["open", "add", "nextInQueue", "radio"].includes(action)) {
       const data = pageFor(value, row);
-      if (action === "open" && data) return start(data, data.url, value, row);
+      if (action === "open" && data) return start(data, data.url ?? menu.url, value, row);
       items = data ? shelves(data).flatMap(shelf => shelf.cards) : search.found;
+      if (action === "radio" && row && menu?.found?.some(item => item.row === row)) items = menu.found;
     }
     const done = tracks.command(action, value, items, row);
     if (done && (action === "radio" || action === "open")) playingPage = undefined;
@@ -343,8 +518,18 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
 
   return {
     upcoming: tracks.upcoming,
+    nearby: tracks.nearby,
     get videoId() { return tracks.videoId; },
+    takeMenu() {
+      const answer = menuReply;
+      menuReply = undefined;
+      return answer;
+    },
     command(action, value = "", row = 0) {
+      if (["menuList", "menuFind", "menuMore"].includes(action)) {
+        void browseMenu(action, value, row);
+        return true;
+      }
       if (["listening", "played", "abandoned"].includes(action)) {
         const track = tracks.snapshot(80);
         if (!active || !value || track.videoId !== value) return false;
@@ -362,7 +547,7 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
             recent.delete(value);
             recent.set(value, { card: tracks.number({ ...card, row }), preview, serial: track.playSerial, until: Date.now() + 60_000 });
           }
-          if (!preview) void reportPlay?.(value, reports.signal).catch(() => {});
+          if (!preview) void reportPlay?.(value, reports.signal).then(reported, () => {});
         }
         changed();
         return true;
@@ -373,25 +558,36 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
       changed();
       return done;
     },
-    close() { active = false; reports.abort(); recent.clear(); cache.clear(); },
+    close() {
+      active = false;
+      clearTimeout(afterPlay);
+      reports.abort();
+      recent.clear();
+      ranks.clear();
+      cache.clear();
+      displayed.clear();
+      keptHistory = playingPage = menu = menuReply = undefined;
+      page = { shelves: [] };
+    },
     snapshot() {
       const { view, heading, art, loading, continuation } = page;
       const track = tracks.snapshot(80);
       const visible = [];
+      const groups = shelves(page);
       let skip = offset, room = MAX_CARDS, join = false, more = !!continuation;
-      for (const shelf of shelves(page)) {
+      for (const shelf of groups) {
         if (skip >= shelf.cards.length) { skip -= shelf.cards.length; continue; }
         if (!room || visible.length === MAX_SHELVES) { more = true; break; }
         if (skip) join = true;
         const cards = shelf.cards.slice(skip, skip + room);
-        visible.push({ name: shelf.name, cards: cards.map(tracks.rated) });
+        visible.push({ name: shelf.name, cards: cards.map(view === "history" ? ranked : tracks.rated) });
         if (cards.length + skip < shelf.cards.length) more = true;
         room -= cards.length;
         skip = 0;
       }
       return {
         ...profile, view, heading, art, loading, ...search, found: search.found.map(tracks.rated),
-        shelves: visible, offset, join, page: revision, more, playlists, settled, ...track, error: issue || track.error || "",
+        shelves: visible, offset, join, historyId: page.historyId, page: revision, more, playlists, settled, ...track, error: issue || track.error || "",
       };
     },
   };

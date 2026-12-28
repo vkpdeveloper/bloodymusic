@@ -175,6 +175,15 @@ test("the song to prepare follows the queue, repeat and removals", () => {
   assert.equal(p.upcoming(), "");
 });
 
+test("the songs around the playing one follow its row, not its name", () => {
+  const p = fixture();
+  assert.deepEqual(p.nearby(), { previous: "", after: [] });
+  p.command("play", "", [a, b, a, c, b]);
+  p.command("next");
+  p.command("next");
+  assert.deepEqual([p.nearby().previous, p.upcoming(), p.nearby().after], ["b".repeat(11), "c".repeat(11), ["b".repeat(11)]]);
+});
+
 test("remote modes set an exact value and track details keep the album", async () => {
   const p = fixture();
   p.command("play", "", tracks);

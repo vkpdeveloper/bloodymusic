@@ -59,6 +59,8 @@ static MPMediaItemArtwork *decode(const Media *info) {
     if (!pixels) return nil;
     NSImage *image = [[NSImage alloc] initWithCGImage:pixels size:NSZeroSize];
     CGImageRelease(pixels);
+    uint64_t serial = info->art;
+    dispatch_async(dispatch_get_main_queue(), ^{ bm_menu_cover(serial, image); });
     return [[MPMediaItemArtwork alloc] initWithBoundsSize:image.size requestHandler:^NSImage *(CGSize size) {
         return image;
     }];
@@ -112,6 +114,10 @@ static void publish(const Media *info) {
     coverSerial = info->art;
     if (!info->size) return;
     artwork = decode(info);
+    if (!artwork) {
+        uint64_t serial = info->art;
+        dispatch_async(dispatch_get_main_queue(), ^{ bm_menu_cover(serial, nil); });
+    }
     if (artwork && bm_media_current(info)) {
         now[MPMediaItemPropertyArtwork] = artwork;
         center.nowPlayingInfo = now;
@@ -119,6 +125,7 @@ static void publish(const Media *info) {
 }
 
 void bm_media_start(uint64_t host) {
+    bm_menu_start();
     worker = dispatch_queue_create("com.vkpdeveloper.bloodymusic.media", DISPATCH_QUEUE_SERIAL);
 }
 
@@ -133,6 +140,7 @@ void bm_media_wake(void) {
 }
 
 void bm_media_end(void) {
+    bm_menu_end();
     bm_media_reset();
     dispatch_sync(worker, ^{ @autoreleasepool { clear(); } });
     worker = nil;

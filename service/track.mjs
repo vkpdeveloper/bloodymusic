@@ -269,6 +269,13 @@ export function openTracks(request, changed = () => {}) {
     return video((queue[slot] ?? (repeat === "all" ? queue[0] : undefined))?.url);
   }
 
+  // The songs a listener may go to after that: the one before this, and the two after the next.
+  function nearby() {
+    const at = index();
+    const next = at + 1 < queue.length ? at + 1 : 0;
+    return { previous: video(queue[at - 1]?.url), after: queue.slice(next + 1, next + 3).map(item => video(item.url)) };
+  }
+
   function snapshot(limit = queue.length) {
     const item = current?.detailsItem || current?.item;
     const at = index();
@@ -287,5 +294,5 @@ export function openTracks(request, changed = () => {}) {
   }
 
   const needsMore = () => more && (!!waiting || boundary() - index() <= 10);
-  return { command, snapshot, upcoming, rated, number, extend, needsMore, get videoId() { return current?.id || ""; } };
+  return { command, snapshot, upcoming, nearby, rated, number, extend, needsMore, get videoId() { return current?.id || ""; } };
 }

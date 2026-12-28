@@ -29,6 +29,8 @@ Once signed in, start typing to search, or paste a YouTube Music link. Move with
 
 Use media keys or your system's playback controls to see and control the current song, even when the window is hidden. On Linux this uses MPRIS on the session bus.
 
+On macOS, click the song in the menu bar to search, seek, play a list or use its arrow to pick a song. Closing the window keeps music playing, so use the Dock or the menu bar to reopen it and Cmd+Q to quit.
+
 Press `?` for every key. The theme follows your system until you choose one on your profile. Lyrics depend on what YouTube Music has for the song.
 
 ### How it works
@@ -37,7 +39,7 @@ Google sign-in happens in an ordinary browser window that nothing controls. When
 
 A small Node.js helper runs next to the app. It asks YouTube Music for your pages with the same web endpoints that music.youtube.com uses, and keeps recent pages in memory. The app and the helper talk only on this device, with a new random key for each launch.
 
-To play a song, the helper looks up its audio stream as a guest, without your account, and passes it to the app's player. After five seconds of playback, the app asks YouTube Music to add the song to your history. Open **History** on Home to see recent plays across devices. Songs with an age limit and songs that need a Premium account can't be played. Audio stays in memory and isn't saved to disk.
+To play a song, the helper looks up its audio stream as a guest, without your account, and passes it to the app's player. It gets the start of a few songs ready before you press them, about 256 KB each: the one you rest on, and the ones before and after the playing song. After five seconds of playback, the app asks YouTube Music to add the song to your history. Open **History** on Home to see recent plays across devices. Songs with an age limit and songs that need a Premium account can't be played. Audio stays in memory and isn't saved to disk.
 
 This is an unofficial client. It depends on endpoints that YouTube doesn't document and can break when they change. [YouTube's terms](https://www.youtube.com/static?template=terms) restrict automated access and playback outside YouTube's own players, so using it is at your own risk.
 

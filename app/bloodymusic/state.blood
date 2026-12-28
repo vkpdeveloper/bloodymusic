@@ -24,6 +24,7 @@ struct Card {
     url: str = ""
     liked: bool = false
     row: u64 = 0
+    replay: u64 = 0
     // The search answer that brought this row.
     born: u64 = 0
 }
@@ -45,7 +46,7 @@ enum Theme { System, Dark, Light }
 enum Act { PlayNext, Add, Remove, Like, Copy, Play }
 
 /// A place to come back to, as it was left.
-struct Visit { offset: f32 = 0.0, place: Place, name: str, url: str, query: str, rows: Vec<Card>, sel: Option<u64>, turned: str }
+struct Visit { history: u64 = 0, offset: f32 = 0.0, place: Place, name: str, url: str, query: str, rows: Vec<Card>, sel: Option<u64>, turned: str }
 
 /// One picture in the frame. The newest wipes in over the ones below.
 struct Picture { key: str, down: bool
@@ -85,7 +86,7 @@ struct State {
     place: Place = .Home
     open: bool = false
     tab: Tab = .Lyrics
-    // The names on Home, the rows of the list on screen, and the songs up next.
+    // The names on Home, the rows of the list on screen, and the queue.
     names: Vec<Card> = []
     rows: Vec<Card> = []
     queue: Vec<Card> = []
@@ -100,6 +101,7 @@ struct State {
     // The page the helper has, or is loading.
     page_url: str = ""
     more_sent: u64 = 0
+    hold_history: bool = false
     // The first cover of each page seen, for its name on Home.
     page_covers: Map<str, str> = Map.new()
 
@@ -185,7 +187,7 @@ const ROOT: str = "root"
 fn root_id() -> ui.Id { ui.key(ROOT) }
 fn field_id() -> ui.Id { root_id().child("find").child("b").child("field") }
 
-/// The list the arrows move through: names on Home, a page, search, or the songs up next.
+/// The list the arrows move through: names on Home, a page, search, or the queue.
 fn list_id(s: State) -> ui.Id {
     if s.open { return root_id().child("queue").child("b").child("rows") }
     if s.place is .Home { return root_id().child("names").child("b").child("rows") }
@@ -202,7 +204,7 @@ fn playing(s: State, card: Card) -> bool {
         if !s.open && s.place is .Find && !s.from.is_empty() { return false }
         if card.row != 0 && s.live.playingRow != 0 && (s.open || s.place is .List) {
             if card.row == s.live.playingRow { return true }
-            // History is fetched afresh on every visit and may have new row numbers.
+            // History can have new row numbers after a refresh.
             if s.open || s.url != HISTORY_URL || watch_video_id(card.url) != s.live.videoId { return false }
             return !s.rows.any(|other: Card| -> bool { other.row == s.live.playingRow })
         }
@@ -374,7 +376,7 @@ priv fn leave(mut s: State) {
     if s.trail.len() == 40 { let _ = s.trail.remove(0) catch { std.NotFound {} => return } }
     let place = s.place
     let rows = if place is .List | .Find | .Account { s.rows.clone() } else { [] }
-    s.trail.push(Visit { offset: s.scrolled, place, name: s.name.clone(), url: s.url.clone(), query: s.field.value.clone(), rows: move rows, sel: s.sel, turned: s.turned.clone() })
+    s.trail.push(Visit { history: s.live.historyId, offset: s.scrolled, place, name: s.name.clone(), url: s.url.clone(), query: s.field.value.clone(), rows: move rows, sel: s.sel, turned: s.turned.clone() })
 }
 
 /// Clears the way for another list. The heading comes from `from` points lower, at `scale` of its size.
@@ -398,14 +400,26 @@ priv fn arrive(mut s: State, place: Place, name: str, from: f32, scale: f32) {
     s.turn_scale = scale
 }
 
-priv fn ask_page(mut s: State, url: str) {
+priv fn ask_page(mut s: State, url: str, history: u64 = 0) {
     if s.page_url == url && url != HISTORY_URL { return }
+    let reuse = url == HISTORY_URL && s.page_url == url && s.live.view == "history" && !s.live.loading &&
+        (if history == 0 { !s.hold_history } else { history == s.live.historyId })
+    s.hold_history = false
     s.page_url = url.clone()
     s.page_target = std.num.max(s.page_target, s.live.page) + 1
+    send(mut s, "open", url, history)
+    if reuse {
+        if s.rows.is_empty() {
+            let rows = page_rows(s.live, url)
+            if s.place is .Account { profile_history(mut s, move rows) }
+            else { list_page(mut s, move rows) }
+        }
+        return
+    }
     s.live.loading = true
+    s.live.historyId = 0
     s.live.more = false
     s.live.shelves.clear()
-    send(mut s, "open", url)
 }
 
 fn open_card(mut s: State, card: Card, mut cmds: ui.Cmds<Msg>) {
@@ -419,7 +433,7 @@ fn open_card(mut s: State, card: Card, mut cmds: ui.Cmds<Msg>) {
     s.url = card.url.clone()
     if home { s.turned = card.url.clone() }
     if card.url != HISTORY_URL && s.page_url == card.url && !s.live.shelves.is_empty() { list_page(mut s, page_rows(s.live, card.url)) } else {
-        s.page_url = ""
+        if card.url != HISTORY_URL { s.page_url = "" }
         ask_page(mut s, card.url)
     }
     if !card.cover.is_empty() { show(mut s, card.cover, true) }
@@ -459,7 +473,7 @@ fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
             // This name comes down from the heading while the others part around it.
             s.turned = move turned
         }
-        .Account => resume_profile(mut s, move visit.rows)
+        .Account => resume_profile(mut s, move visit.rows, visit.history)
         .Keys => key_rows(mut s)
         .Find => {
             s.field.set(visit.query)
@@ -469,7 +483,7 @@ fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
             s.url = visit.url.clone()
             s.turned = visit.turned.clone()
             s.rows = move visit.rows
-            if !profile || visit.url != HISTORY_URL { ask_page(mut s, visit.url) }
+            ask_page(mut s, visit.url, if visit.url == HISTORY_URL { visit.history } else { 0 })
         }
     }
     if !(visit.place is .Home) { s.sel = if keys { visit.sel } else { .None } }
@@ -511,6 +525,8 @@ fn open_song(mut s: State, tab: Tab, mut cmds: ui.Cmds<Msg>) {
     if tab is .Lyrics { send(mut s, "lyrics") } else {
         for i in 0..s.queue.len() { if playing(s, s.queue[i]) { s.sel = .Some(i) } }
         land(mut s, mut cmds)
+        // The playing song is at the top, with what comes next below it.
+        if s.sel is .Some(i) { s.restore = .Some(i.to_f32() * row_height(s)) }
         if !s.keys { s.sel = .None }
     }
 }

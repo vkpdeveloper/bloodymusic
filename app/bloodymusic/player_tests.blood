@@ -208,3 +208,65 @@ test "two fast presses of the same song in different lists acknowledge only the 
     }
     assert player.calls.is_empty() && player.requested.is_empty()
 }
+
+test "the next song starts without asking the helper, and its other choice wins" {
+    let player = test_player()
+    let _ = sent(mut player, "open", SONG_A)
+    let base = player.audio.clone()
+    player_update(mut player, mut Live { audio: base.clone(), playSerial: 1, videoId: "aaaaaaaaaaa", upNext: "bbbbbbbbbbb" })
+    player.calls.clear()
+    // The helper still hears about it.
+    assert !sent(mut player, "next")
+    assert player.opened == "bbbbbbbbbbb" && player.calls == [PlayerCall.Play(0)] && player.next.is_empty()
+    player.calls.clear()
+    // An update from before the press changes nothing, and the answer does not start the song again.
+    player_update(mut player, mut Live { audio: base.clone(), playSerial: 1, videoId: "aaaaaaaaaaa", upNext: "bbbbbbbbbbb" })
+    assert player.next.is_empty()
+    // A second press before the answer waits for the helper.
+    assert !sent(mut player, "next") && player.calls.is_empty()
+    player_update(mut player, mut Live { audio: base.clone(), playSerial: 2, videoId: "bbbbbbbbbbb", upNext: "ccccccccccc" })
+    assert player.calls.is_empty() && player.next == "ccccccccccc"
+    player_update(mut player, mut Live { audio: base.clone(), playSerial: 3, videoId: "ccccccccccc", upNext: "ddddddddddd" })
+    assert player.opened == "ccccccccccc" && player.calls == [PlayerCall.Play(0)]
+    // The queue changed just before the song ended.
+    let _ = sent(mut player, "ended")
+    assert player.opened == "ddddddddddd"
+    player_update(mut player, mut Live { audio: base.clone(), playSerial: 4, videoId: "eeeeeeeeeee" })
+    assert player.opened == "eeeeeeeeeee" && player.requested.is_empty()
+    player.next = "fffffffffff"
+    let _ = sent(mut player, "shuffle")
+    assert player.next.is_empty()
+}
+
+test "quick presses on songs and next end on the last one" {
+    let player = test_player()
+    let base = player.audio.clone()
+    let _ = sent(mut player, "open", SONG_A)
+    let _ = sent(mut player, "open", SONG_B)
+    let _ = sent(mut player, "next")
+    assert player.opened == "bbbbbbbbbbb"
+    // The helper answers all three presses in one update.
+    player_update(mut player, mut Live { audio: move base, playSerial: 3, videoId: "ccccccccccc" })
+    assert player.opened == "ccccccccccc" && player.requested.is_empty()
+}
+
+test "one song on repeat starts again by itself but Next leaves it" {
+    let player = test_player()
+    let _ = sent(mut player, "open", SONG_A)
+    player_update(mut player, mut Live { audio: player.audio.clone(), playSerial: 1, videoId: "aaaaaaaaaaa", upNext: "aaaaaaaaaaa" })
+    player.calls.clear()
+    let _ = sent(mut player, "next")
+    assert player.calls.is_empty()
+    let _ = sent(mut player, "ended")
+    assert player.opened == "aaaaaaaaaaa" && player.calls == [PlayerCall.Play(0)]
+}
+
+test "only a song the listener is on is prepared" {
+    let s = State { gate: .In, place: .List }
+    s.rows = [Card { name: "Songs", kind: .Label }, Card { name: "First", kind: .Song, url: SONG_A }, Card { name: "Album", kind: .Album, url: "https://music.youtube.com/album/x" }]
+    assert pointed_song(s).is_empty()
+    for (i, id) in [(0u64, ""), (1, "aaaaaaaaaaa"), (2, ""), (3, "")] {
+        s.sel = .Some(i)
+        assert pointed_song(s) == id
+    }
+}

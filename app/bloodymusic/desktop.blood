@@ -4,12 +4,17 @@ extern service Desktop {
     fn display_font(path: [u8]) = "bm_display_font"
     fn letter(text: [u8], em: u64, w: u64, mut pixels: [u8]) -> u64 = "bm_letter"
     fn emoji(text: [u8], mut pixels: [u8]) -> u64 = "bm_emoji"
+    fn menu_poll(mut out: [u8]) -> u64 = "bm_menu_poll"
+    fn menu_rows(json: [u8]) = "bm_menu_rows"
+    fn menu_status(flags: u64, position: u64, error: [u8]) = "bm_menu_status"
+    fn menu_background() -> u64 = "bm_menu_background"
     fn media_start(host: u64) = "bm_media_start"
     fn media_poll(mut value: [u64]) -> u64 = "bm_media_poll"
     fn media_publish(fields: [u64], title: [u8], artist: [u8], album: [u8], cover: [u8]) = "bm_media_publish"
     fn media_end() = "bm_media_end"
     fn warm_player() -> u64 = "bm_player_warm"
     fn play(url: [u8], start_ms: u64) -> u64 = "bm_play"
+    fn load(slot: u64, url: [u8]) -> u64 = "bm_load"
     fn control(action: u64, value: u64) -> u64 = "bm_control"
     fn poll_player(mut out: [u8]) -> u64 = "bm_player_poll"
     fn prepare() = "bm_prepare"
@@ -77,6 +82,7 @@ priv fn disconnect(mut sh: ui.Window, mut s: State, mut session: Session, error:
 }
 
 priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer: [u8]) -> bool needs { Desktop, ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    poll_menu(sh, mut s, mut buffer)
     let value: [u64; 1] = [0]
     while s.pending.len() < 32 {
         let action = Desktop.media_poll(mut value)
@@ -96,7 +102,7 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
                 continue
             }
             match command.action {
-                "listening" | "played" | "abandoned" => { let _ = Desktop.send(std.json.encode(command)) }
+                "menuList" | "menuMore" | "menuFind" | "listening" | "played" | "abandoned" => { let _ = Desktop.send(std.json.encode(command)) }
                 "copy" => {
                     if music_url(command.value) && !ui.engine.host_clipboard_write(sh.host_handle(), command.value) {
                         s.error = "Could not copy the link."
@@ -127,15 +133,20 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
     }
     let .Some(mode) = session.mode else { return changed }
     if poll_player(mut session.player, mut s, mut buffer) { changed = true }
+    prepare_songs(mut session.player, s, now)
     let count = Desktop.read(mut buffer)
     if count > 0 && count <= buffer.len {
         session.seen = now
-        session.busy_until = now + 2_000_000_000
         if buffer[0..count] == session.last.view_of() { return changed }
+        session.busy_until = now + 2_000_000_000
         session.last = Vec.zeroed_u8(count)
         session.last.copy_from_slice(0, buffer, 0, count)
         let data = parse_live(buffer[0..count]) ?? Live { session: "unreadable" }
         match data.session {
+            "menu" => {
+                if std.os.macos() && s.gate is .In { Desktop.menu_rows(std.json.encode(menu_answer(data))) }
+                return changed
+            }
             "unreadable" => s.error = "Could not read the answer from YouTube Music."
             "idle" => disconnect(mut sh, mut s, mut session, "")
             "closed" | "signedout" | "expired" => disconnect(mut sh, mut s, mut session, data.error)
@@ -148,13 +159,17 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
             _ => {
                 if account_changed(s.live, data) {
                     clear_covers(mut sh, mut s)
-                    if !s.live.account.is_empty() { close_player(mut session.player) }
+                    if !s.live.account.is_empty() {
+                        close_player(mut session.player)
+                        if std.os.macos() { Desktop.menu_status(0, 0, std.bytes.of_str("")) }
+                    }
                 }
                 player_update(mut session.player, mut data)
                 run_player(mut session.player, mut s)
                 for art in data.artwork { receive_cover(mut sh, mut s, art.key, art.data) }
                 data.artwork.clear()
                 apply_live(mut s, move data, now)
+                if std.os.macos() { Desktop.menu_rows(std.json.encode(menu_library(s))) }
                 // The next helper starts from the login this one has saved.
                 if !s.live.account.is_empty() { session.mode = .Some(.Resume) }
             }
@@ -265,22 +280,34 @@ fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, jobs: s
     defer Desktop.stop()
     Desktop.media_start(sh.host_handle())
     defer Desktop.media_end()
+    menu_status(s)
+    let closed = false
     let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let storage = std.buf.filled<u8>(524288, 0)
     loop {
         let buffer = std.buf.slice_mut<u8>(mut storage, 0, 524288)
         if update(mut sh, mut s, mut session, mut buffer) {
             publish_media(mut session, s)
+            menu_status(s)
             scene.invalidate()
-        }
+        } else if s.bend is .Some(_) { menu_status(s) }
         let now = std.sys.Clock.now()
         if now > session.looked + 1_000_000_000 {
             session.looked = now
             if read_look(mut s) {
+                menu_status(s)
                 scene.prefer(if s.calm { .Reduced } else { .Full })
                 let _ = sh.set_theme(if is_light(s) { .Light } else { .Dark })
                 scene.invalidate()
             }
+        }
+        // AppKit still dispatches status item, panel and quit events through poll.
+        // Don't wait for a Metal drawable on a window nobody can see.
+        if closed || std.os.macos() && Desktop.menu_background() != 0 {
+            let wait = if now < session.busy_until { 8u64 } else if session.player.event.playing { 50 } else { 200 }
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            if !poll_window(mut sh, wait, mut into, mut scene, mut s, mut closed) { break }
+            continue
         }
         advance_arrival(mut sh, mut s, now)
         s.moving.set(false)
@@ -308,6 +335,6 @@ fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, jobs: s
         if dirty || s.moving.get() { scene.invalidate() }
         let wait: u64 = if dirty { 0 } else if active && (in_profile(s) || s.profile.closing) { 8 } else if active { 16 } else if s.atlas.busy > 0 { 8 } else if now < session.busy_until { 8 } else { 50 }
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
-        if !sh.poll_inputs_with(wait, mut into, mut scene, mut s, ui.OutlineText {}, draw, on) { break }
+        if !poll_window(mut sh, wait, mut into, mut scene, mut s, mut closed) { break }
     }
 }

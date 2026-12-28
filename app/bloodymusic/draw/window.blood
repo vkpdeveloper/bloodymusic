@@ -116,7 +116,7 @@ priv fn corner(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
         return
     }
     if f.phone {
-        let left = word(mut v, p, "Up next", .OpenTab(.Next), s.tab is .Next, f.w - 24.0, 48.0, 34.0)
+        let left = word(mut v, p, "Queue", .OpenTab(.Next), s.tab is .Next, f.w - 24.0, 48.0, 34.0)
         let _ = word(mut v, p, "Lyrics", .OpenTab(.Lyrics), s.tab is .Lyrics, left + 8.0, 48.0, 34.0)
     } else if s.tab is .Next {
         let left = word(mut v, p, if s.live.repeat == "one" { "Repeat one" } else { "Repeat" }, .Repeat, s.live.repeat == "all" || s.live.repeat == "one", f.song - 28.0, 35.0, 44.0)
@@ -124,13 +124,13 @@ priv fn corner(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
     }
 }
 
-/// A song sent to the queue flies to the words Up next.
+/// A song sent to the queue flies to the word Queue.
 priv fn flying(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
     let t = s.flight.ms(s, v.now_ns, 460.0) / 460.0
     if t >= 1.0 || s.fly.is_empty() { return }
     let k = t * t * (3.0 - 2.0 * t)
     let x = f.g + 28.0
-    let to_x = if f.phone { f.g + 52.0 } else { f.w - f.g - 52.0 - 126.0 - 54.0 }
+    let to_x = if f.phone { f.g + 52.0 } else { f.w - f.g - 52.0 - 126.0 - 46.0 }
     let to_y = f.h - 44.0
     let seen = if k < 0.7 { 1.0 } else { (1.0 - k) / 0.3 }
     at(mut v, "fly", mix(x, to_x, k), mix(s.fly_y, to_y, k * k), 300.0, f.row_h, ui.Style { opacity: clear(p, seen) }) { v =>

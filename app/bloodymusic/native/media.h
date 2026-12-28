@@ -29,3 +29,13 @@ Media *bm_media_take(void);
 bool bm_media_current(const Media *info);
 bool bm_media_command(unsigned action, uint64_t value);
 void bm_media_reset(void);
+
+#ifdef __APPLE__
+void bm_menu_start(void);
+void bm_menu_now(const Media *info);
+void bm_menu_end(void);
+#ifdef __OBJC__
+@class NSImage;
+void bm_menu_cover(uint64_t serial, NSImage *image);
+#endif
+#endif

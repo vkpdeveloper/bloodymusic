@@ -9,7 +9,7 @@ fn key_rows(mut s: State) {
         ("Search", "Just type, or $cmd L"), ("Finish the word", "Tab"), ("Move", "\u{2191} \u{2193}"),
         ("Open or play", "Enter"), ("Song actions", "\u{2192}"), ("Back", "\u{2190} or Esc"),
         ("Play or pause", "Space"), ("Next song", "Shift \u{2192}"), ("Previous song", "Shift \u{2190}"),
-        ("Skip 10 seconds", "[ or ]"), ("Volume", "Shift \u{2191} \u{2193}"), ("Songs, lyrics, up next", "Tab"),
+        ("Skip 10 seconds", "[ or ]"), ("Volume", "Shift \u{2191} \u{2193}"), ("Songs, lyrics, queue", "Tab"),
         ("Shuffle", "$cmd S"), ("Repeat", "$cmd R"), ("Account", "$cmd ,"), ("These keys", "?"),
     ]]
 }
@@ -114,7 +114,7 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
     match key {
         .Tab => {
             if typing && !mods.shift && !untyped(s).is_empty() { complete(mut s, mut cmds) ; return }
-            // Songs, lyrics, up next, and around again.
+            // Songs, lyrics, queue, and around again.
             let at: u64 = if !s.open { 0 } else if lyrics { 1 } else { 2 }
             match (at + if mods.shift { 2 } else { 1 }) % 3 {
                 0 => shut(mut s, mut cmds)

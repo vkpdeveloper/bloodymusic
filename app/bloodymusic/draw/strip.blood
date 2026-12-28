@@ -114,23 +114,27 @@ fn strip(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
                     words(mut v, "w", "${clock(at_now)} / ${clock(s.live.duration)}", 100.0, 44.0, ui.Style { font: ui.Font.aligned(14.0, REGULAR, .Right), ..time })
                 }
                 right -= 126.0
-                right = word(mut v, p, "Up next", .OpenTab(.Next), s.open && s.tab is .Next, right, 9.0, 44.0, strip_in(s, 1.0))
+                right = word(mut v, p, "Queue", .OpenTab(.Next), s.open && s.tab is .Next, right, 9.0, 44.0, strip_in(s, 1.0))
                 right = word(mut v, p, "Lyrics", .OpenTab(.Lyrics), s.open && s.tab is .Lyrics, right, 9.0, 44.0, strip_in(s, 2.0))
             }
             if !s.open { right = word(mut v, p, "Search", .Find, s.place is .Find, right, 9.0, 44.0, strip_in(s, if known { 3.0 } else { 0.0 })) }
         }
         if known { right = volume(mut v, s, f, p, right, hover) }
         let left = if f.phone { v.spring("left", if s.open { f.g } else { f.g + 52.0 }, SLOW) } else { f.g + 42.0 }
-        if hover > 0.01 {
+        let steps: f32 = if known { 76.0 } else { 0.0 }
+        if known {
+            let seen = strip_in(s, if f.phone { 0.0 } else { 5.0 })
+            // On a small window these sit beside play, at the right.
+            let x = if f.phone { right - 68.0 } else { left }
             for (n, forward) in [(0u64, false), (1u64, true)] {
-                at(mut v, if forward { "next" } else { "previous" }, left + n.to_f32() * 34.0 - 14.0 * (1.0 - hover), 9.0, 34.0, 44.0, ui.Style { opacity: clear(p, hover) }) { v =>
+                at(mut v, if forward { "next" } else { "previous" }, x + n.to_f32() * 34.0 + 34.0 * (1.0 - seen), 9.0, 34.0, 44.0, ui.Style { opacity: clear(p, seen) }) { v =>
                     v.on_click(.Step(forward))
                     v.describe(0, if forward { "Next" } else { "Previous" })
                     at(mut v, "i", 8.0, 13.0, 18.0, 18.0, ui.Style {}) { v => step_mark(mut v, "m", 18.0, forward, p.text) }
                 }
             }
         }
-        say(mut v, s, f, p, left + 76.0 * hover, right - left - 76.0 * hover)
+        say(mut v, s, f, p, if f.phone { left } else { left + steps }, right - left - steps)
     }
     // Turning the wheel over the bottom row changes the volume, at any width.
     v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {

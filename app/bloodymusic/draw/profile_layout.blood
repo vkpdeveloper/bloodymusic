@@ -192,7 +192,7 @@ priv fn tokens(sh: ui.Window, f: Frame, s: State, scale: f32) -> Vec<Token> need
             let first = list.len() == begin
             let gap = if !first { space } else if start { if f.phone { 8.0f32 } else { 11.0f32 } } else if list.is_empty() { 0.0f32 } else { 0.135f32 * (list[list.len() - 1].z + z) }
             let max_w = limit - 0.28 * z - if start && first { gap + list[begin - 1].w } else { 0.0 }
-            let cut = w > max_w || total + w > m * if f.phone { 2.6 } else { 1.2 }
+            let cut = w > max_w || total + w > m * (z / base) * if f.phone { 2.6 } else { 1.2 }
             let text = if cut && w <= max_w { "$word…" } else { word.clone() }
             let width = if cut { std.f32.min(max_w, measure(sh, text, z, MEDIUM)) } else { w }
             list.push(Token { text: move text, aim: .Track(i), w: width, z, gap, penalty: if first { if start { 10000.0 } else { 0.0 } } else if f.phone { 6.0 } else { 14.0 } })

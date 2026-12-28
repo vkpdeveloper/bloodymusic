@@ -10,6 +10,7 @@ struct Item {
     time: str = ""
     liked: bool = false
     row: u64 = 0
+    replay: u64 = 0
 }
 
 @derive(std.Json)
@@ -30,10 +31,13 @@ struct Live {
     artwork: Vec<Artwork> = []
     // Loopback base URL of the helper's audio server. The app plays audio + videoId + ".m4a".
     audio: str = ""
+    // The song that starts when this one ends.
+    upNext: str = ""
     // The current page has more to load.
     more: bool = false
     // Counts page changes, so the app can tell a page it left from the one it asked for.
     page: u64 = 0
+    historyId: u64 = 0
     loading: bool = false
     lyrics: Vec<Line> = []
     reading: bool = false
@@ -133,7 +137,7 @@ fn live_card(item: Item, second: u64 = 0) -> Card {
         parts[if second < parts.len() { second } else { 0 }].trim().clone()
     } else { item.subtitle.clone() }
     let cover = if item.cover.starts_with("https://") && item.cover.len <= 4096 { item.cover.clone() } else { "" }
-    Card { name: item.title.clone(), kind, note: move note, time: item.time.clone(), url: item.url.clone(), cover: move cover, liked: item.liked, row: item.row }
+    Card { name: item.title.clone(), kind, note: move note, time: item.time.clone(), url: item.url.clone(), cover: move cover, liked: item.liked, row: item.row, replay: item.replay }
 }
 
 /// The page on screen as one list, with the names of its shelves between.
@@ -168,6 +172,8 @@ fn account_changed(previous: Live, next: Live) -> bool {
 /// Forget everything that belongs to the listener who was here.
 priv fn clear_personal(mut s: State) {
     s.profile = Profile {}
+    s.hold_history = false
+    s.page_target = 0
     s.trail.clear()
     s.rows.clear()
     s.queue.clear()
@@ -180,6 +186,27 @@ priv fn clear_personal(mut s: State) {
     s.page_url = ""
     s.from = ""
     s.live = Live { audio: s.live.audio.clone(), page: s.live.page, volume: s.live.volume }
+}
+
+priv fn history_changed(old: Live, data: Live) -> bool {
+    if old.historyId != data.historyId { return true }
+    for i in 0..old.shelves.len() {
+        if i >= data.shelves.len() || old.shelves[i].name != data.shelves[i].name { return true }
+        let before = old.shelves[i].cards
+        let after = data.shelves[i].cards
+        if before.len() > after.len() { return true }
+        for j in 0..before.len() {
+            if before[j].row != after[j].row || before[j].url != after[j].url || before[j].replay != after[j].replay { return true }
+        }
+    }
+    false
+}
+
+priv fn using_history(s: State) -> bool {
+    if s.open { return true }
+    if s.place is .List { return s.scrolled > 0.0 || s.sel is .Some(_) || s.acting || s.restore is .Some(_) }
+    let p = s.profile
+    !(p.depth is .Names) || !(p.aim is .None) || p.scroll.x > 0.0 || p.scroll.to > 0.0 || p.marked is .Some(_) || p.down is .Some(_)
 }
 
 fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
@@ -203,9 +230,15 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
         }
     }
     // A page the listener has already left, sent before the helper saw the last press.
-    let stale = data.page < s.page_target
+    let stale = data.page < s.page_target || (data.offset > 0 && data.historyId != s.live.historyId)
     let failed = stale && !data.error.is_empty()
-    if stale {
+    if stale && s.page_url == HISTORY_URL && s.live.view == "history" && !s.live.loading {
+        data.shelves = std.mem.take(mut s.live.shelves)
+        data.view = "history"
+        data.historyId = s.live.historyId
+        data.more = s.live.more
+        data.loading = false
+    } else if stale {
         data.shelves.clear()
         data.more = false
         data.loading = !failed
@@ -228,6 +261,27 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
             } else { prefix.push(shelf.clone()) }
         }
         data.shelves = move prefix
+    }
+    // Keep the visible edition and its paging cursor together until the next visit.
+    if !stale && data.offset == 0 && data.view == "history" && s.live.view == "history" && !s.live.loading &&
+        !s.live.shelves.is_empty() && history_changed(s.live, data) {
+        if s.hold_history || using_history(s) {
+            s.hold_history = true
+            data.shelves = std.mem.take(mut s.live.shelves)
+            data.more = s.live.more
+            data.historyId = s.live.historyId
+        } else {
+            s.more_sent = 0
+            if s.place is .Account {
+                s.rows.clear()
+                s.profile.days.clear()
+                s.profile.plays.clear()
+                s.profile.received = 0
+                s.atlas.assigned = 0
+                s.atlas.tiles.clear()
+                s.profile.layout.dirty = true
+            }
+        }
     }
     s.from = data.playingFrom.clone()
     let track_change = data.playSerial != s.live.playSerial && !data.videoId.is_empty()
@@ -272,11 +326,16 @@ fn ask_more(mut s: State, rows: u64) {
     s.more_sent = rows
     let count: u64 = 0
     for shelf in s.live.shelves { count += shelf.cards.len() }
-    send(mut s, "more", "$count")
+    send(mut s, "more", "$count", s.live.historyId)
 }
 
 /// Shows a page's songs, keeping the listener on the same row while more arrive.
 priv fn list_page(mut s: State, move rows: Vec<Card>) {
+    // Back restores all rows at once. Catch the helper up before replacing them.
+    if s.url == HISTORY_URL && s.live.more && rows.len() < s.rows.len() && using_history(s) {
+        if s.more_sent != rows.len() { ask_more(mut s, rows.len()) }
+        return
+    }
     let first = s.rows.is_empty()
     // A new group can add a heading above the selection. History can move the song itself.
     if !s.open && s.place is .List && s.keys && s.sel is .Some(i) && i < s.rows.len() && s.rows[i].kind is .Song {
@@ -294,7 +353,7 @@ priv fn list_page(mut s: State, move rows: Vec<Card>) {
     learn(mut s, rows)
     s.rows = move rows
     if first {
-        s.rise.play()
+        if s.url != HISTORY_URL { s.rise.play() }
         if s.keys && s.sel is .None && !s.open { s.sel = first_row(s) }
     } else if !s.open && s.sel is .Some(i) && i >= s.rows.len() { s.sel = .None }
 }

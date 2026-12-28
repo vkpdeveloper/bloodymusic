@@ -62,6 +62,9 @@ void bm_media_publish(const uint64_t *f, uint64_t count, const uint8_t *title, u
     copy_text(info->album, album, album_len);
     if (size) memcpy(info->cover, cover, size);
 
+#ifdef __APPLE__
+    bm_menu_now(info);
+#endif
     lock();
     if (!info->track) used = 0;
     if (pending && pending->track == info->track && pending->seek) info->seek = 1;
@@ -96,3 +99,10 @@ void bm_media_reset(void) {
     track = art = used = 0;
     unlock();
 }
+
+#ifndef __APPLE__
+uint64_t bm_menu_poll(uint8_t *out, uint64_t cap) { return 0; }
+void bm_menu_rows(const uint8_t *json, uint64_t length) {}
+void bm_menu_status(uint64_t flags, uint64_t position, const uint8_t *error, uint64_t length) {}
+uint64_t bm_menu_background(void) { return 0; }
+#endif

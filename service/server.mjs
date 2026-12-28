@@ -207,6 +207,9 @@ export async function run({ mode, sync }, {
         await Promise.allSettled([previous, reading]);
         await signOut();
       });
+    } else if (action === "soon") {
+      pointed = value;
+      prepare();
     } else if (action === "look") {
       artwork.look(value);
       changed();
@@ -218,14 +221,26 @@ export async function run({ mode, sync }, {
     }
   }
 
-  // Start on the audio before the app has even heard about the song.
+  let pointed = ""; // The song the listener rests on in the app.
+  let chosen = "";
   let prepared = "";
+  // Start on the audio before the app has even heard about the song, and on those that may follow it.
   function prepare() {
     if (!catalog) return;
-    const ids = [catalog.videoId, catalog.upcoming()];
-    if (ids.join() === prepared) return;
-    prepared = ids.join();
-    for (const id of ids) if (id) audio.prepare(id);
+    const videoId = catalog.videoId;
+    if (videoId && videoId !== chosen) audio.play(videoId);
+    chosen = videoId;
+    const upcoming = catalog.upcoming();
+    const { previous, after } = catalog.nearby();
+    // The likeliest get the start of their audio too, the others only their address.
+    const songs = new Map([pointed, upcoming, previous].map((id) => [id, true]));
+    for (const id of upcoming ? after : []) if (!songs.has(id)) songs.set(id, false);
+    songs.delete("");
+    songs.delete(videoId);
+    const wanted = Array.from(songs, ([id, audio]) => ({ id, audio, next: id === upcoming }));
+    if (JSON.stringify(wanted) === prepared) return;
+    prepared = JSON.stringify(wanted);
+    audio.want(wanted);
   }
 
   let body = "";
@@ -237,10 +252,14 @@ export async function run({ mode, sync }, {
     let covers = [];
     if (catalog) {
       prepare();
+      const menu = catalog.takeMenu();
+      if (menu) return encode(menu);
       const data = catalog.snapshot();
       const info = audio.info(data.videoId);
       next = encode({
         ...data, audio: audio.base, duration: info?.duration || data.duration, error: data.error || info?.error || "",
+        // The song that starts when this one ends, so the app need not ask.
+        upNext: data.repeat === "one" ? data.videoId : catalog.upcoming(),
       });
       covers = artwork.take(data, Math.min(ARTWORK_ROOM, MAX_BODY - 1024 - Buffer.byteLength(next)));
     } else next = JSON.stringify(status);

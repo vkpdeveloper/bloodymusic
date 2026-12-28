@@ -126,3 +126,106 @@ test "another page extends a day once and keeps the same play selected" {
     assert s.profile.days.len() == 3 && s.rows.len() == 5 && s.profile.plays[0].count == 2
     assert s.profile.aim == .Track(2) && s.rows[2].url == key
 }
+
+test "a refresh replaces even an equally long profile without replaying its opening" {
+    let s = listener(384)
+    s.profile.loaded = 1.4
+    s.profile.opened = 1.5
+    s.atlas.assigned = 384
+    let data = s.live.clone()
+    data.shelves[0].cards[0] = fake_item(54)
+    data.shelves[0].cards[0].row = 1234
+    data.historyId = 2
+    apply_live(mut s, move data)
+    assert s.rows.len() == 384 && s.rows[0].row == 1234
+    assert s.profile.days[0].first == 0 && s.atlas.assigned == 0
+    assert s.profile.loaded == 1.4 && s.profile.opened == 1.5
+}
+
+test "a scrolled profile, selection, Wall and Thread keep their rows until reopened" {
+    for i in 0..4 {
+        let s = listener(73)
+        if i == 0 { s.profile.scroll.x = 40.0 }
+        if i == 1 { choose_profile(mut s, .Track(1)) }
+        if i == 2 { s.profile.depth = .Wall }
+        if i == 3 { profile_press(mut s, .Day(1)) }
+        let before = s.rows[0].url.clone()
+        let depth = s.profile.depth
+        let aim = s.profile.aim
+        let data = s.live.clone()
+        data.shelves[0].cards[0] = fake_item(54)
+        data.historyId = 2
+        apply_live(mut s, data.clone())
+        assert s.rows[0].url == before && s.profile.depth == depth && s.profile.aim == aim
+        assert s.hold_history
+        s.profile.depth = .Names
+        back(mut s, mut ui.Cmds.new<Msg>())
+        open_account(mut s)
+        data.page = s.page_target
+        apply_live(mut s, move data)
+        assert s.rows[0].url == fake_url(54)
+    }
+}
+
+test "History keeps its scroll, selected row and paging cursor through a refresh" {
+    let s = pretend()
+    open_card(mut s, page("History", HISTORY_URL), mut ui.Cmds.new<Msg>())
+    let data = s.live.clone()
+    data.page = s.page_target
+    data.historyId = 1
+    data.view = "history"
+    data.loading = false
+    data.shelves = pretend_history(73, false)
+    data.more = true
+    apply_live(mut s, data.clone())
+    s.scrolled = 220.0
+    s.sel = .Some(4)
+    let before = s.rows[1].url.clone()
+    let cue = s.rise.n
+    data.historyId = 2
+    data.shelves[0].cards[0] = fake_item(54)
+    apply_live(mut s, data.clone())
+    assert s.rows[1].url == before && s.sel == .Some(4) && s.scrolled == 220.0 && s.rise.n == cue
+    s.pending.clear()
+    ask_more(mut s, s.rows.len())
+    assert s.pending[0].row == 1 && s.pending[0].value == "73"
+    back(mut s, mut ui.Cmds.new<Msg>())
+    open_card(mut s, page("History", HISTORY_URL), mut ui.Cmds.new<Msg>())
+    data.page = s.page_target
+    apply_live(mut s, move data)
+    assert s.rows[1].url == fake_url(54)
+}
+
+test "Replay Mix and repeats enlarge only the latest appearance" {
+    for (rank, weight) in [(0u64, 1u64), (1, 6), (3, 6), (4, 5), (8, 5), (9, 4), (18, 4), (19, 3), (40, 3), (41, 2), (100, 2)] {
+        assert play_weight(rank, 1) == weight
+    }
+    assert play_weight(33, 5) == 5
+    let s = listener(73)
+    let data = s.live.clone()
+    data.shelves[0].cards[1].replay = 1
+    data.shelves[1].cards[1].replay = 2
+    apply_live(mut s, move data)
+    assert s.profile.plays[1].count == 6
+    assert s.rows[0].url == s.rows[7].url && s.profile.plays[7].count == 1
+    choose_profile(mut s, .Track(1))
+    let next = s.live.clone()
+    next.shelves[0].cards[1].replay = 30
+    apply_live(mut s, move next)
+    assert s.profile.plays[1].count == 6 && s.profile.aim == .Track(1)
+}
+
+test "History and profile reuse the current songs on the press and forget them at sign-out" {
+    let s = listener(73)
+    back(mut s, mut ui.Cmds.new<Msg>())
+    open_card(mut s, page("History", HISTORY_URL), mut ui.Cmds.new<Msg>())
+    assert !s.live.loading && s.rows[1].url == fake_url(2)
+    open_account(mut s)
+    assert !s.live.loading && s.rows.len() == 73 && s.profile.days.len() == 14
+    let late = s.live.clone()
+    late.page = s.page_target
+    apply_live(mut s, Live { session: "expired" })
+    apply_live(mut s, move late)
+    assert s.gate is .Choose && s.rows.is_empty() && s.trail.is_empty()
+    assert s.profile.plays.is_empty() && s.live.shelves.is_empty()
+}

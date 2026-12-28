@@ -138,6 +138,12 @@ uint64_t bm_play(const uint8_t *address, uint64_t len, uint64_t start_ms) {
     return 1;
 }
 
+// mpv opens a song faster than a second one could be kept ready. The helper already has its start.
+uint64_t bm_load(uint64_t slot, const uint8_t *address, uint64_t len) {
+    (void)slot, (void)address, (void)len;
+    return 0;
+}
+
 uint64_t bm_control(uint64_t action, uint64_t value) {
     if (action > CLOSE || !bm_player_warm()) return 0;
     if (action == VOLUME) {
