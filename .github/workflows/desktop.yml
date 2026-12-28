@@ -46,6 +46,7 @@ jobs:
             ~/.cache/blood/v1/pkgs
             ~/AppData/Local/blood/cache/objs
             ~/AppData/Local/blood/cache/v1/pkgs
+            ~/blood-db
             out/node-archives
           key: ${{ runner.os }}-${{ github.sha }}
           restore-keys: ${{ runner.os }}-
@@ -88,6 +89,8 @@ jobs:
       - name: Check and build
         run: |
           . ./env.sh
+          export BLOOD_DB="$HOME/blood-db"
+          echo "BLOOD_DB=$BLOOD_DB" >> "$GITHUB_ENV"
           mkdir -p out
           blood pkg fetch
           blood check
@@ -107,6 +110,8 @@ jobs:
           fi
           wait $tests || { cat out/tests.log; exit 1; }
           tail -1 out/tests.log
+          # Blood never trims this folder. Start over when it gets big, so restoring it stays quick.
+          if (( $(du -sm "$BLOOD_DB" | cut -f1) > 1000 )); then rm -rf "$BLOOD_DB"; fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

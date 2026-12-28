@@ -5,10 +5,13 @@ release=$(mktemp -d)
 cp out/packages/* "$release/"
 (cd "$release" && shasum -a 256 -- * > SHA256SUMS)
 export EARBLEED_FROM="file://$release"
+if [[ $(uname -s) == Linux ]]; then
+    tar -xzf out/packages/earbleed-linux-x64.tar.gz -C "$release"
+    "$release/Earbleed/service/node" --test service/*.test.mjs > "$release/helper.log" & helper=$!
+fi
 sh < install.sh
 sh < install.sh
 if [[ $(uname -s) == Linux ]]; then
-    "$HOME/.local/opt/earbleed/service/node" --test service/*.test.mjs | tail -8 & helper=$!
     timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/earbleed" --frames 1
-    wait $helper
+    wait $helper || { cat "$release/helper.log"; exit 1; }
 fi
