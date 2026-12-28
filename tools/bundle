@@ -59,6 +59,6 @@ if [[ $platform == linux-x64 ]]; then
 elif [[ $platform == macos-universal ]]; then
     ditto -c -k --keepParent "$folder" "$destination.zip"
 else
-    (cd "$root" && 7z a -tzip "$root/package.zip" "$name" > /dev/null)
+    (cd "$root" && 7z a -tzip -mx=3 "$root/package.zip" "$name" > /dev/null)
     mv "$root/package.zip" "$destination.zip"
 fi
