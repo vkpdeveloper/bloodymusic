@@ -205,12 +205,12 @@ blood build earbleed.main --target macos-x64 -o out/earbleed-intel
 Install the development packages, a Vulkan driver and fonts. On Ubuntu 24.04, run the following command.
 
 ```sh
-sudo apt install clang-18 lld-18 libwayland-dev libxcb1-dev libxcb-randr0-dev \
+sudo apt install clang-19 lld-19 libwayland-dev libxcb1-dev libxcb-randr0-dev \
   libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
   mesa-vulkan-drivers fonts-noto-cjk fonts-noto-color-emoji libmpv2 unzip xdg-utils
 ```
 
-Download [wgpu-linux-x86_64-release.zip](https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip). The setup script verifies the archive and installs the renderer under `~/.local/share/earbleed`.
+Download [wgpu-linux-x86_64-release.zip](https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip). The setup script verifies the archive and installs the renderer under `/usr/local`.
 
 ```sh
 tools/setup-linux "$HOME/Downloads/wgpu-linux-x86_64-release.zip"

@@ -17,7 +17,7 @@ mkdir -p "$folder"
 case "$platform" in
     linux-x64)
         mkdir "$folder/bin"
-        cp out/earbleed "$HOME/.local/share/earbleed/lib/libwgpu_native.so" "$folder/bin/"
+        cp out/earbleed "/usr/local/lib/libwgpu_native.so" "$folder/bin/"
         cp tools/icon/earbleed.png "$folder/"
         cp tools/launch-linux "$folder/earbleed"
         ;;

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Installs the package in out/packages, updates it, and on Linux checks that the app and its helper run.
+set -euo pipefail
+release=$(mktemp -d)
+cp out/packages/* "$release/"
+(cd "$release" && shasum -a 256 -- * > SHA256SUMS)
+export EARBLEED_FROM="file://$release"
+sh < install.sh
+sh < install.sh
+if [[ $(uname -s) == Linux ]]; then
+    "$HOME/.local/opt/earbleed/service/node" --test service/*.test.mjs | tail -8 & helper=$!
+    timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/earbleed" --frames 1
+    wait $helper
+fi

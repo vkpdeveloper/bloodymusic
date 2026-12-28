@@ -1,12 +1,9 @@
 #!/bin/sh
-# Install the renderer and choose the Clang that Blood uses, on developer machines and CI.
+# Install the renderer where Blood finds it. Pointing Blood at another folder takes a wrapper
+# around Clang, and with a wrapper Blood compiles everything again on every build.
 set -eu
 archive=${1:?Pass the path to wgpu-linux-x86_64-release.zip from wgpu-native v29.0.1.1}
 sha256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
-
-prefix="$HOME/.local/share/earbleed"
-clang=$(command -v clang-19 || command -v clang-18)
-mkdir -p "$prefix/bin" "$prefix/lib"
-unzip -oq "$archive" 'include/*' 'lib/*.so' -d "$prefix"
-ln -sfn "$clang" "$prefix/bin/clang"
+sudo unzip -oq "$archive" 'include/*' 'lib/*.so' -d /usr/local
+sudo ldconfig

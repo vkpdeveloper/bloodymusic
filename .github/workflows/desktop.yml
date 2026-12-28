@@ -79,7 +79,7 @@ jobs:
           # Rebuilding the manual pages takes longer than installing the packages.
           sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends lld-18 libwayland-dev libxcb1-dev libxcb-randr0-dev \
+          sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 libwayland-dev libxcb1-dev libxcb-randr0-dev \
             libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev xvfb xauth
           zip=wgpu-linux-x86_64-release.zip
           gh release download v29.0.1.1 --repo gfx-rs/wgpu-native --pattern "$zip" --dir "$RUNNER_TEMP"
@@ -103,17 +103,7 @@ jobs:
           if [[ $RUNNER_OS == Windows ]]; then
             powershell -NoProfile -ExecutionPolicy Bypass -File tools/try-install.ps1
           else
-            mkdir "$RUNNER_TEMP/release"
-            cp out/packages/* "$RUNNER_TEMP/release/"
-            (cd "$RUNNER_TEMP/release" && shasum -a 256 -- * > SHA256SUMS)
-            export EARBLEED_FROM="file://$RUNNER_TEMP/release"
-            # Install, then update.
-            sh < install.sh
-            sh < install.sh
-          fi
-          if [[ $RUNNER_OS == Linux ]]; then
-            "$HOME/.local/opt/earbleed/service/node" --test service/*.test.mjs
-            timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/earbleed" --frames 1
+            tools/try-install
           fi
           wait $tests || { cat out/tests.log; exit 1; }
           tail -1 out/tests.log
