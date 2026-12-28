@@ -1,22 +1,30 @@
-name: Desktop
+name: Release
 
+# Only starts by hand, once the changes for a release are on main:
+#   gh workflow run release.yml -f version=0.2.0
+# On another branch it builds and tests everything but publishes nothing.
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as 0.2.0
+        required: true
 
 permissions:
   contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
 
 jobs:
   build:
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     strategy:
-      fail-fast: false
       matrix:
         include:
           - platform: Linux x64
@@ -30,7 +38,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Blood on Linux and macOS
+      # Compiled code from earlier releases, so Blood only compiles what changed.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            ~/.cache/blood/v1/pkgs
+            ~/AppData/Local/blood/cache/objs
+            ~/AppData/Local/blood/cache/v1/pkgs
+            out/node-archives
+          key: ${{ runner.os }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-
+
+      - name: Install Blood
         if: runner.os != 'Windows'
         uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
         with:
@@ -38,10 +58,10 @@ jobs:
 
       - name: Install Blood on Windows
         if: runner.os == 'Windows'
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git config --global core.autocrlf false
           $zip = "blood-0.0.25-windows-x86_64.zip"
           gh release download v0.0.25 --repo anomalyco/blood --pattern $zip --dir $env:RUNNER_TEMP
           $archive = Join-Path $env:RUNNER_TEMP $zip
@@ -51,98 +71,63 @@ jobs:
           Expand-Archive $archive "$env:RUNNER_TEMP\blood"
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
 
-      - name: Install Linux renderer
+      - name: Install the Linux libraries and renderer
         if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-19 lld-19 libwayland-dev libxcb1-dev libxcb-randr0-dev \
-            libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-            mesa-vulkan-drivers fonts-noto-cjk unzip xvfb xauth
+          # Rebuilding the manual pages takes longer than installing the packages.
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends lld-18 libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev xvfb xauth
           zip=wgpu-linux-x86_64-release.zip
           gh release download v29.0.1.1 --repo gfx-rs/wgpu-native --pattern "$zip" --dir "$RUNNER_TEMP"
           tools/setup-linux "$RUNNER_TEMP/$zip"
-          . ./env.sh
-          echo "BLOOD_CC=$BLOOD_CC" >> "$GITHUB_ENV"
 
       - name: Check and build
-        shell: bash
         run: |
-          blood --version
+          . ./env.sh
+          mkdir -p out
           blood pkg fetch
           blood check
           blood lint
-          mkdir -p out
-          blood build earbleed.main -o "out/earbleed${{ runner.os == 'Windows' && '.exe' || '' }}"
+          if [[ $RUNNER_OS == Windows ]]; then blood build earbleed.main -o out/earbleed.exe; else blood build earbleed.main -o out/earbleed; fi
+          if [[ $RUNNER_OS == macOS ]]; then blood build earbleed.main --target macos-x64 -o out/earbleed-intel; fi
 
-      - name: Build Intel Mac and check both architectures
-        if: runner.os == 'macOS'
+      - name: Package and install the app while the tests run
         run: |
-          blood build earbleed.main --target macos-x64 -o out/earbleed-intel
-          lipo out/earbleed -verify_arch arm64
-          lipo out/earbleed-intel -verify_arch x86_64
-
-      - name: Test the interface
-        run: blood test app/earbleed
-
-      - name: Package the app and browser service
-        shell: bash
-        run: tools/bundle
-
-      - name: Test the service with the packaged Linux runtime
-        if: runner.os == 'Linux'
-        run: |
-          tar -xzf out/packages/earbleed-linux-x64.tar.gz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/Earbleed/service/node" --test service/*.test.mjs
-
-      - name: Install the package, then update it
-        if: runner.os != 'Windows'
-        run: |
-          mkdir "$RUNNER_TEMP/release"
-          cp out/packages/* "$RUNNER_TEMP/release/"
-          (cd "$RUNNER_TEMP/release" && shasum -a 256 * > SHA256SUMS)
-          export EARBLEED_FROM="file://$RUNNER_TEMP/release"
-          sh < install.sh
-          sh < install.sh
-
-      - name: Install the package on Windows, then update it
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $release = "$env:RUNNER_TEMP\release"
-          New-Item -ItemType Directory $release | Out-Null
-          Copy-Item out\packages\* $release
-          Get-ChildItem $release | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $($_.Name)" } | Set-Content "$env:RUNNER_TEMP\SHA256SUMS"
-          Move-Item "$env:RUNNER_TEMP\SHA256SUMS" $release
-          $server = Start-Process python -ArgumentList "-m http.server 8123 --bind 127.0.0.1" -WorkingDirectory $release -PassThru -WindowStyle Hidden
-          Start-Sleep 3
-          $env:EARBLEED_FROM = "http://127.0.0.1:8123"
-          Get-Content install.ps1 -Raw | Invoke-Expression
-          Get-Content install.ps1 -Raw | Invoke-Expression
-          Stop-Process $server
-          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Earbleed.lnk")
-          $app = Split-Path $link.TargetPath
-          Add-Type -Namespace Native -Name Loader -MemberDefinition '[DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string path);'
-          if ([Native.Loader]::LoadLibraryW("$app\libmpv-2.dll") -eq [IntPtr]::Zero) { throw "libmpv does not load" }
-          & "$app\service\node.exe" --version
-          if ($LASTEXITCODE) { throw "The helper does not start" }
-
-      - name: Launch the installed Linux app
-        if: runner.os == 'Linux'
-        run: |
-          timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/earbleed" --frames 1
+          . ./env.sh
+          blood test app/earbleed > out/tests.log 2>&1 & tests=$!
+          tools/bundle
+          if [[ $RUNNER_OS == Windows ]]; then
+            powershell -NoProfile -ExecutionPolicy Bypass -File tools/try-install.ps1
+          else
+            mkdir "$RUNNER_TEMP/release"
+            cp out/packages/* "$RUNNER_TEMP/release/"
+            (cd "$RUNNER_TEMP/release" && shasum -a 256 -- * > SHA256SUMS)
+            export EARBLEED_FROM="file://$RUNNER_TEMP/release"
+            # Install, then update.
+            sh < install.sh
+            sh < install.sh
+          fi
+          if [[ $RUNNER_OS == Linux ]]; then
+            "$HOME/.local/opt/earbleed/service/node" --test service/*.test.mjs
+            timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/earbleed" --frames 1
+          fi
+          wait $tests || { cat out/tests.log; exit 1; }
+          tail -1 out/tests.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Earbleed-${{ runner.os }}
+          name: ${{ runner.os }}
           path: out/packages/*
           if-no-files-found: error
           compression-level: 0
 
-  release:
-    name: Publish the release
-    if: startsWith(github.ref, 'refs/tags/v')
+  publish:
+    name: Publish
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -156,5 +141,6 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --dir artifacts
           mkdir release
           mv artifacts/*/* release/
-          (cd release && sha256sum * > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Earbleed ${GITHUB_REF_NAME#v}" --generate-notes
+          cd release
+          sha256sum -- * > SHA256SUMS
+          gh release create "v${VERSION#v}" --target "$GITHUB_SHA" --title "Earbleed ${VERSION#v}" --generate-notes -- *

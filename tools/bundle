@@ -34,6 +34,9 @@ case "$platform" in
         lipo "$bin" -verify_arch arm64
         lipo "$bin" -verify_arch x86_64
         cp tools/Info.plist "$app/Contents/"
+        if [[ -n ${VERSION:-} ]]; then
+            plutil -replace CFBundleShortVersionString -string "${VERSION#v}" "$app/Contents/Info.plist"
+        fi
         cp tools/icon/AppIcon.icns "$assets/"
         ;;
 esac
@@ -52,7 +55,7 @@ fi
 mkdir -p out/packages
 destination="$PWD/out/packages/earbleed-$platform"
 if [[ $platform == linux-x64 ]]; then
-    tar -C "$root" -czf "$destination.tar.gz" "$name"
+    tar -C "$root" -I "$(command -v pigz || echo gzip)" -cf "$destination.tar.gz" "$name"
 elif [[ $platform == macos-universal ]]; then
     ditto -c -k --keepParent "$folder" "$destination.zip"
 else
