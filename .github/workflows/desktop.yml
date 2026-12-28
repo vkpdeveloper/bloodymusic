@@ -3,6 +3,7 @@ name: Desktop
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -95,10 +96,42 @@ jobs:
           tar -xzf out/packages/bloodymusic-linux-x64.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/Bloody Music/service/node" --test service/*.test.mjs
 
-      - name: Launch the packaged Linux app
+      - name: Install the package, then update it
+        if: runner.os != 'Windows'
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          cp out/packages/* "$RUNNER_TEMP/release/"
+          (cd "$RUNNER_TEMP/release" && shasum -a 256 * > SHA256SUMS)
+          export BLOODY_MUSIC_FROM="file://$RUNNER_TEMP/release"
+          sh < install.sh
+          sh < install.sh
+
+      - name: Install the package on Windows, then update it
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $release = "$env:RUNNER_TEMP\release"
+          New-Item -ItemType Directory $release | Out-Null
+          Copy-Item out\packages\* $release
+          Get-ChildItem $release | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $($_.Name)" } | Set-Content "$env:RUNNER_TEMP\SHA256SUMS"
+          Move-Item "$env:RUNNER_TEMP\SHA256SUMS" $release
+          $server = Start-Process python -ArgumentList "-m http.server 8123 --bind 127.0.0.1" -WorkingDirectory $release -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          $env:BLOODY_MUSIC_FROM = "http://127.0.0.1:8123"
+          Get-Content install.ps1 -Raw | Invoke-Expression
+          Get-Content install.ps1 -Raw | Invoke-Expression
+          Stop-Process $server
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Bloody Music.lnk")
+          $app = Split-Path $link.TargetPath
+          Add-Type -Namespace Native -Name Loader -MemberDefinition '[DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string path);'
+          if ([Native.Loader]::LoadLibraryW("$app\libmpv-2.dll") -eq [IntPtr]::Zero) { throw "libmpv does not load" }
+          & "$app\service\node.exe" --version
+          if ($LASTEXITCODE) { throw "The helper does not start" }
+
+      - name: Launch the installed Linux app
         if: runner.os == 'Linux'
         run: |
-          timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$RUNNER_TEMP/Bloody Music/Bloody Music" --frames 1
+          timeout 30s xvfb-run -a -s '-screen 0 1440x900x24' "$HOME/.local/bin/bloody-music" --frames 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -106,3 +139,22 @@ jobs:
           path: out/packages/*
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          mkdir release
+          mv artifacts/*/* release/
+          (cd release && sha256sum * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Bloody Music ${GITHUB_REF_NAME#v}" --generate-notes

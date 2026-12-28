@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$(readlink -f "$0")")"
 # Linux desktops find the icon of a window through an app menu entry with the same name.
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 { mkdir -p "$apps" && cat > "$apps/bloody-music.desktop"; } 2>/dev/null <<ENTRY || true
@@ -12,5 +12,6 @@ Icon=$PWD/bloody-music.png
 StartupWMClass=bloodymusic
 Categories=AudioVideo;Audio;Player;
 ENTRY
+if [ "${1-}" = --add-to-menu ]; then exit; fi
 export LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec ./bloodymusic "$@"
