@@ -3,15 +3,15 @@ set -eu
 cd "$(dirname "$(readlink -f "$0")")"
 # Linux desktops find the icon of a window through an app menu entry with the same name.
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-{ mkdir -p "$apps" && cat > "$apps/bloody-music.desktop"; } 2>/dev/null <<ENTRY || true
+{ mkdir -p "$apps" && cat > "$apps/earbleed.desktop"; } 2>/dev/null <<ENTRY || true
 [Desktop Entry]
 Type=Application
-Name=Bloody Music
-Exec="$PWD/Bloody Music"
-Icon=$PWD/bloody-music.png
-StartupWMClass=bloodymusic
+Name=Earbleed
+Exec="$PWD/earbleed"
+Icon=$PWD/earbleed.png
+StartupWMClass=earbleed
 Categories=AudioVideo;Audio;Player;
 ENTRY
 if [ "${1-}" = --add-to-menu ]; then exit; fi
-export LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec ./bloodymusic "$@"
+export LD_LIBRARY_PATH="$PWD/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec bin/earbleed "$@"

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["app/bloodymusic"]
+    members: ["app/earbleed"]
     toolchain: "0.0.25"
 }

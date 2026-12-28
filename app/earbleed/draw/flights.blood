@@ -1,0 +1,171 @@
+namespace earbleed
+
+@derive(Copy, Eq)
+enum Way { Bungee, Trampoline, Slide, Flip }
+
+fn choose_way(seed: u64) -> Way {
+    let rng = std.rand.seeded(seed)
+    [Way.Bungee, .Trampoline, .Slide, .Flip][rng.below(4)]
+}
+
+// The slot is shared with the actual account button, including on narrow windows.
+fn avatar_x(f: Frame) -> f32 { f.w - (if f.phone { 16.0 } else { f.g }) - 13.0 }
+fn avatar_y(f: Frame) -> f32 { f.h - 31.0 }
+
+@derive(Copy)
+struct Pose {
+    x: f32, y: f32, size: f32
+    rx: f32 = 0.0, ry: f32 = 0.0, rz: f32 = 0.0
+    // Land starts the music. The disc itself can bounce a little longer.
+    land: f32, end: f32, free: f32 = 0.0
+}
+
+// Cubic Hermite keys are (seconds, position, speed). Each join shares one speed.
+priv fn track(t: f32, keys: [(f32, f32, f32)]) -> f32 {
+    if t <= keys[0].0 { return keys[0].1 }
+    for i in 1..keys.len {
+        let (b, q, v) = keys[i]
+        if t > b { continue }
+        let (a, p, u) = keys[i - 1]
+        let h = b - a
+        let k = (t - a) / h
+        return mix(p, q, ease(k)) + h * k * (1.0 - k) * ((1.0 - k) * u - k * v)
+    }
+    keys[keys.len - 1].1
+}
+
+priv fn fall(d: f32) -> f32 { std.f32.sqrt(2.0 * std.f32.abs(d) / 4200.0) }
+priv fn hit(d: f32) -> f32 { std.f32.sqrt(2.0 * std.f32.abs(d) * 4200.0) }
+priv fn radians(degrees: f32) -> f32 { degrees * PI / 180.0 }
+priv fn out_cubic(t: f32) -> f32 {
+    let k = 1.0 - unit(t)
+    1.0 - k * k * k
+}
+
+fn pose(way: Way, f: Frame, t: f32) -> Pose {
+    let (cx, cy) = (f.w / 2.0, f.h / 2.0)
+    let (tx, ty) = (avatar_x(f), avatar_y(f))
+    let ly = f.h - FOOT
+    let turn = track(t, [(0.1, 180.0, 0.0), (0.46, 0.0, 0.0)])
+    match way {
+        .Bungee => {
+            let top = cy - 58.0
+            let low = f.h - 66.0
+            let mid = mix(top, low, 0.62)
+            let a = 0.5 + fall(mid - top)
+            let v = hit(mid - top)
+            let b = a + 1.7 * (low - mid) / v
+            let c = b + 0.5
+            let e = c + 0.46
+            let end = e + 0.5
+            Pose {
+                land: e, end
+                x: track(t, [(0.38, cx, 0.0), (c, mix(cx, tx, 0.7), (tx - cx) * 0.62), (e, tx, 0.0)])
+                y: track(t, [(0.12, cy, 0.0), (0.5, top, 0.0), (a, mid, v), (b, low, 0.0), (c, f.h * 0.3, 0.0),
+                    (e, ty + 9.0, 0.0), (e + 0.17, ty - 7.0, 0.0), (e + 0.33, ty + 2.0, 0.0), (end, ty, 0.0)])
+                size: track(t, [(0.0, 1.0, 0.0), (0.5, 1.2, 0.0), (b, 2.05, 0.0), (c, 1.35, 0.0), (e, 0.5, 0.0)])
+                rx: track(t, [(0.5, 0.0, 0.0), (a, -48.0, 0.0), (b, 14.0, 0.0), (c, -22.0, 0.0), (e, 0.0, 0.0)])
+                ry: turn + track(t, [(b, 0.0, 0.0), (c + 0.1, -360.0, 0.0)])
+                rz: track(t, [(0.5, 0.0, 0.0), (a, 9.0, 0.0), (b, -7.0, 0.0), (c, -17.0, 0.0), (e, 0.0, 0.0), (e + 0.17, 5.0, 0.0), (end, 0.0, 0.0)])
+            }
+        }
+        .Trampoline => {
+            let top = cy - 70.0
+            let touch = ly - 26.0
+            let a = 0.5 + fall(touch - top)
+            let v = hit(touch - top)
+            let dip = std.f32.min(46.0, f.h - ly - 8.0)
+            let b = a + 1.6 * dip / v
+            let c = b + 1.6 * dip / v
+            let hi = f.h * 0.24
+            let d = c + fall(touch - hi)
+            let e = d + fall(ty - hi)
+            let end = e + 0.34
+            let vx = (tx - cx) / (e - c)
+            Pose {
+                land: e, end, free: c
+                x: track(t, [(c, cx, vx), (e, tx, vx), (end, tx, 0.0)])
+                y: track(t, [(0.12, cy, 0.0), (0.5, top, 0.0), (a, touch, v), (b, touch + dip, 0.0), (c, touch, -hit(touch - hi)),
+                    (d, hi, 0.0), (e, ty, hit(ty - hi)), (e + 0.11, ty - 11.0, 0.0), (e + 0.22, ty, 0.0), (e + 0.28, ty - 2.0, 0.0), (end, ty, 0.0)])
+                size: track(t, [(0.0, 1.0, 0.0), (0.5, 1.08, 0.0), (a, 1.0, 0.0), (c, 1.0, 0.0), (d, 1.9, 0.0), (e, 0.5, 0.0)])
+                rx: track(t, [(c, 0.0, -700.0), (d, -360.0, 0.0), (mix(d, e, 0.5), -338.0, 0.0), (e, -360.0, 0.0)])
+                ry: turn
+                rz: track(t, [(c, 0.0, 0.0), (d, 14.0, 0.0), (e, 0.0, 0.0)])
+            }
+        }
+        .Slide => {
+            let z = SLIDE_EXIT
+            let e = z + 0.22
+            let end = e + 0.26
+            let k = slide_u(t)
+            let q = slide_point(f, k)
+            let a = slide_point(f, unit(k - 0.012))
+            let b = slide_point(f, unit(k + 0.012))
+            let (dx, dy) = (b.x - a.x, b.y - a.y)
+            let size = mix(1.0, 0.5, std.f32.pow(k, 1.6)) * q.scale
+            Pose {
+                land: z + 0.04, end
+                x: q.x
+                y: if t < z { mix(cy, q.y - 26.0 * size, ease((t - 0.2) / 0.3)) } else {
+                    track(t, [(z, ly - 13.0, -160.0), (z + 0.06, ly - 18.0, 0.0), (e, ty, 300.0), (e + 0.08, ty - 5.0, 0.0), (end, ty, 0.0)])
+                }
+                size
+                ry: turn + 46.0 * std.f32.cos(3.0 * PI * (k - 1.0) + PI / 2.0) * unit(k * 5.0) * unit((1.0 - k) * 6.0)
+                rz: dx / (std.f32.sqrt(dx * dx + dy * dy) + 1.0) * 15.0 * unit(k * 6.0) * unit((1.0 - k) * 8.0)
+            }
+        }
+        .Flip => {
+            let e: f32 = 1.12
+            let end = e + 0.5
+            let dt = t - e
+            Pose {
+                land: e - 0.24, end
+                x: track(t, [(0.3, cx, 0.0), (e, tx, 0.0)])
+                y: track(t, [(0.16, cy, 0.0), (0.5, cy - 54.0, 0.0), (e, ty, 260.0), (e + 0.1, ty + 3.0, 0.0), (end, ty, 0.0)])
+                size: track(t, [(0.0, 1.0, 0.0), (0.54, 1.75, 0.0), (e, 0.5, 0.0)])
+                ry: track(t, [(0.08, 180.0, 0.0), (e, -360.0, 0.0)])
+                rx: if t < e { track(t, [(0.3, 0.0, 0.0), (0.7, 24.0, 0.0), (e, 0.0, 0.0)]) } else {
+                    34.0 * std.f32.sin(dt * 26.0) * std.f32.exp(-dt * 8.0) * (1.0 - ease(dt / 0.5))
+                }
+                rz: track(t, [(0.3, 0.0, 0.0), (0.66, -12.0, 0.0), (e, 0.0, 0.0)])
+            }
+        }
+    }
+}
+
+const SLIDE_EXIT: f32 = 1.84
+
+@derive(Copy)
+struct Rail { x: f32, y: f32, z: f32, scale: f32 }
+
+priv fn slide_u(t: f32) -> f32 { track(t, [(0.42, 0.0, 0.15), (SLIDE_EXIT, 1.0, 0.55)]) }
+
+priv fn spiral(f: Frame, u: f32) -> Rail {
+    let th = 3.0 * PI * (u - 1.0)
+    let reach = avatar_x(f) - f.w / 2.0
+    let r = reach * std.f32.pow(unit(u * 1.7), 0.8)
+    let z = std.f32.sin(th) * unit((1.0 - u) * 5.0)
+    let scale = 1.0 / (1.0 - z * 0.36)
+    Rail {
+        x: f.w / 2.0 + r * std.f32.cos(th) * mix(1.0, scale, 0.16)
+        y: mix(f.h / 2.0 + 26.0, f.h - FOOT, std.f32.pow(u, 1.15)) + z * std.f32.min(66.0, reach * 0.3) * unit(u * 4.0)
+        z, scale
+    }
+}
+
+// The last fifth turns the spiral into the straight line, with a matching tangent.
+priv fn runout(u: f32, a: f32, b: f32, end: f32, speed: f32 = 0.0) -> f32 {
+    track(u, [(0.8, a, (b - a) / 0.002), (1.0, end, speed)])
+}
+
+priv fn slide_point(f: Frame, u: f32) -> Rail {
+    if u <= 0.8 { return spiral(f, u) }
+    let a = spiral(f, 0.8)
+    let b = spiral(f, 0.802)
+    Rail {
+        x: runout(u, a.x, b.x, avatar_x(f), (avatar_x(f) - f.w / 2.0) * 1.6)
+        y: runout(u, a.y, b.y, f.h - FOOT)
+        z: runout(u, a.z, b.z, 0.0)
+        scale: runout(u, a.scale, b.scale, 1.0)
+    }
+}

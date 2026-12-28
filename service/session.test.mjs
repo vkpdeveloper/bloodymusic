@@ -175,7 +175,7 @@ test("failing to read the profile, as when the app quits meanwhile, keeps the lo
 });
 
 test("the saved login is private, replaced whole, and encrypted when there is a keychain", async t => {
-  const directory = fs.mkdtempSync(join(tmpdir(), "bloodymusic-test-"));
+  const directory = fs.mkdtempSync(join(tmpdir(), "earbleed-test-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const saved = { cookies: musicCookies(login), config };
   let key;

@@ -1,0 +1,188 @@
+namespace earbleed
+
+fn command_key() -> str { if std.os.macos() { "Cmd" } else { "Ctrl" } }
+
+/// Every key, on a page that looks like any other list.
+fn key_rows(mut s: State) {
+    let cmd = command_key()
+    s.rows = [Card { name: what.clone(), note: keys.clone(), kind: .Fact } for (what, keys) in [
+        ("Search", "Just type, or $cmd L"), ("Finish the word", "Tab"), ("Move", "\u{2191} \u{2193}"),
+        ("Open or play", "Enter"), ("Song actions", "\u{2192}"), ("Back", "\u{2190} or Esc"),
+        ("Play or pause", "Space"), ("Next song", "Shift \u{2192}"), ("Previous song", "Shift \u{2190}"),
+        ("Skip 10 seconds", "[ or ]"), ("Volume", "Shift \u{2191} \u{2193}"), ("Songs, lyrics, queue", "Tab"),
+        ("Shuffle", "$cmd S"), ("Repeat", "$cmd R"), ("Account", "$cmd ,"), ("These keys", "?"),
+    ]]
+}
+
+fn open_keys(mut s: State) {
+    s.open = false
+    leave(mut s)
+    arrive(mut s, .Keys, "Keys", 20.0, 0.0)
+    key_rows(mut s)
+}
+
+/// Letters always search, and add to the words while the search field waits for the keyboard.
+/// The few signs that do something else only do so outside search.
+fn type_text(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
+    if searching(s) {
+        open_find(mut s, text, mut cmds)
+        return
+    }
+    match text {
+        "?" => if s.place is .Keys && !s.open { back(mut s, mut cmds) } else { open_keys(mut s) }
+        "[" => skip(mut s, -10.0)
+        "]" => skip(mut s, 10.0)
+        _ => if s.gate is .In && !text.trim().is_empty() { open_find(mut s, text, mut cmds) }
+    }
+}
+
+/// Whether the window acts on this key. The others keep their usual meaning. The window is asked
+/// before the search field, so what edits the words there must be left to it.
+fn takes_key(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.opt || mods.ctrl { return false }
+    if searching(s) && !s.field.value.is_empty() && !mods.shift {
+        match key {
+            .Backspace | .Space | .Left => return false
+            .Right => if mods.cmd || s.field.selection.anchor != s.field.value.len || s.field.selection.caret != s.field.value.len { return false }
+            _ => ()
+        }
+    }
+    if mods.cmd {
+        return !mods.shift && match key {
+            .Char { ch } => ch == 'l' || ch == 'f' || ch == 's' || ch == 'r' || ch == ','
+            .Left | .Right => true
+            _ => false
+        }
+    }
+    match key {
+        .Up | .Down | .Left | .Right | .Tab => true
+        .Enter | .Escape | .Space | .Backspace | .PageUp | .PageDown | .Home | .End => !mods.shift
+        _ => false
+    }
+}
+
+fn searching(s: State) -> bool { s.place is .Find && !s.open }
+
+fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) {
+    let typing = searching(s)
+    if mods.cmd {
+        match key {
+            .Left => step(mut s, false)
+            .Right => step(mut s, true)
+            .Char { ch } => {
+                if ch == 's' { s.live.shuffle = !s.live.shuffle ; send(mut s, "shuffle") }
+                else if ch == 'r' { send(mut s, "repeat") }
+                else if ch == ',' { if in_profile(s) { back(mut s, mut cmds) } else if !s.live.account.is_empty() { open_account(mut s) } }
+                else if s.gate is .In {
+                    open_find(mut s, "", mut cmds)
+                    s.field.select_all()
+                }
+            }
+            _ => ()
+        }
+        return
+    }
+    if mods.shift {
+        match key {
+            .Left => { step(mut s, false) ; return }
+            .Right => { step(mut s, true) ; return }
+            .Up | .Down => {
+                s.loud.play()
+                s.live.volume = std.f64.clamp(s.live.volume + if key is .Up { 5.0 } else { -5.0 }, 0.0, 100.0)
+                send(mut s, "volume", "${s.live.volume}")
+                return
+            }
+            _ => ()
+        }
+    }
+    if in_profile(s) && profile_key(mut s, key) { return }
+    if s.acting && s.sel is .Some(i) && i < listed(s).len() {
+        let list = row_actions(s, listed(s)[i])
+        let last = std.num.max(list.len(), 1) - 1
+        match key {
+            .Right => { s.action = .Some(if s.action is .Some(n) { std.num.min(n + 1, last) } else { 0 }) ; return }
+            .Left => {
+                if s.action is .Some(n) && n > 0 { s.action = .Some(n - 1) } else { s.acting = false }
+                return
+            }
+            .Escape => { s.acting = false ; return }
+            .Enter => if s.action is .Some(n) && n < list.len() { act(mut s, i, list[n].0) ; return }
+            _ => ()
+        }
+    }
+    let lyrics = s.open && s.tab is .Lyrics
+    match key {
+        .Tab => {
+            if typing && !mods.shift && !untyped(s).is_empty() { complete(mut s, mut cmds) ; return }
+            // Songs, lyrics, queue, and around again.
+            let at: u64 = if !s.open { 0 } else if lyrics { 1 } else { 2 }
+            match (at + if mods.shift { 2 } else { 1 }) % 3 {
+                0 => shut(mut s, mut cmds)
+                1 => open_song(mut s, .Lyrics, mut cmds)
+                _ => open_song(mut s, .Next, mut cmds)
+            }
+        }
+        .Up | .Down | .PageUp | .PageDown | .Home | .End => {
+            let page = std.num.max(1i64, (s.shown_h / row_height(s)).to_i64() - 2)
+            let end = listed(s).len().to_i64() + 1
+            let by: i64 = match key { .Up => -1, .Down => 1, .PageUp => -page, .PageDown => page, .Home => -end, _ => end }
+            if lyrics { line_step(mut s, key, by) } else { walk(mut s, by, mut cmds) }
+        }
+        .Right => {
+            if typing && !untyped(s).is_empty() { complete(mut s, mut cmds) ; return }
+            if lyrics { open_song(mut s, .Next, mut cmds) ; return }
+            let .Some(i) = s.sel else { return }
+            if i >= listed(s).len() { return }
+            match listed(s)[i].kind {
+                .Song => { s.acting = true ; s.action = .Some(0) ; s.actions.play() }
+                .Playlist | .Album | .Artist | .Podcast | .Page => press(mut s, i, mut cmds)
+                _ => ()
+            }
+        }
+        .Left => {
+            back(mut s, mut cmds)
+        }
+        .Escape => back(mut s, mut cmds)
+        .Backspace => if typing { back(mut s, mut cmds) }
+        .Space => toggle(mut s)
+        .Enter => {
+            if lyrics { toggle(mut s) ; return }
+            if s.sel is .None { s.sel = first_row(s) }
+            if s.sel is .Some(i) { press(mut s, i, mut cmds) }
+        }
+        _ => ()
+    }
+}
+
+/// Moves the song to the line above or below. Without times there is only the sheet to scroll.
+priv fn line_step(mut s: State, key: ui.KeyIn, by: i64) {
+    let n = s.live.lyrics.len()
+    if n == 0 { return }
+    if s.live.lyrics[0].at < 0 {
+        let page = std.f32.max(52.0, s.shown_h - 52.0)
+        s.sheet_move += match key {
+            .Home => -1_000_000.0
+            .End => 1_000_000.0
+            .PageDown => page
+            .PageUp => -page
+            _ => by.to_f32() * 52.0
+        }
+        return
+    }
+    let now: i64 = if line_at(s.live.lyrics, s.live.position) is .Some(i) { i.to_i64() } else { -1 }
+    let to = std.num.clamp(now + if by > 0 { 1 } else { -1 }, 0, n.to_i64() - 1).to_u64()
+    seek(mut s, s.live.lyrics[to].at.to_f64() / 1000.0 + 0.01)
+    pluck(mut s, spot(s), 7.0)
+}
+
+/// The line being sung at `seconds`, or none before the first.
+fn line_at(lines: Vec<Line>, seconds: f64) -> Option<u64> {
+    let ms = (seconds * 1000.0).to_i64()
+    let low: u64 = 0
+    let high = lines.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if lines[mid].at <= ms { low = mid + 1 } else { high = mid }
+    }
+    if low == 0 { .None } else { .Some(low - 1) }
+}

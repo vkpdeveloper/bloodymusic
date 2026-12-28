@@ -1,0 +1,139 @@
+namespace earbleed
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    s.frame.set(s.frame.get() + 1)
+    let f = frame_of(v.width(), v.height(), s.place is .Find && !s.open)
+    s.view.set(f)
+    v.stack(ROOT, ui.Box { h: .Fill }) { v =>
+        let p = inks(v.spring("light", if is_light(s) { 1.0 } else { 0.0 }, SOFT))
+        v.rect("back", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.back) }) })
+        if !(s.gate is .In) && !s.arrival.active {
+            door(mut v, s, f, p)
+            return
+        }
+        if !in_air(s) {
+            if !in_profile(s) {
+                names(mut v, s, f, p)
+                list(mut v, s, f, p)
+                song(mut v, s, f, p)
+                heading(mut v, s, f, p)
+            } else {
+                if s.profile.opened < 0.18 { names(mut v, s, f, p) }
+                profile_view(mut v, s, f, p)
+            }
+            corner(mut v, s, f, p)
+            strip(mut v, s, f, p)
+            if !in_profile(s) || f.phone || s.profile.opened < 0.16 { picture(mut v, s, f, p) }
+            if s.profile.closing { name_view(mut v, s, f, p, 1.0) }
+            flying(mut v, s, f, p)
+        }
+        if s.arrival.active { arrival(mut v, s, f, p) } else if !in_profile(s) || s.profile.line == 0.0 { string(mut v, s, f, p) }
+    }
+    v.describe(0, "Earbleed")
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        if in_profile(s) {
+            match e.kind {
+                .Down { button, .. } => if button is .Left && e.y < f.h - FOOT { return .Send(.Touch(move e)) }
+                .Move | .Leave | .Up { .. } | .Cancel | .Wheel { .. } => return .Send(.Touch(move e))
+                _ => ()
+            }
+        }
+        match e.kind {
+            .Move => if pointer_moved(s, e) && (s.keys || s.sel is .Some(_)) { .Send(.Away) } else { .Pass }
+            .Key { key, repeat } => if (!repeat || s.gate is .In) && takes_key(s, key, e.mods) { .Send(.Key(key, e.mods)) } else { .Pass }
+            .Text { text } => if s.in_field && searching(s) || e.mods.cmd || e.mods.ctrl { .Pass } else { .Send(.Typed(text.clone())) }
+            _ => .Pass
+        }
+    })
+}
+
+/// The heading is the name that was pressed. Search types into the same place.
+priv fn heading(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let find = s.place is .Find && !s.open
+    if find { search(mut v, s, f, p) }
+    let shrink = v.spring("shrink", if s.open { 1.0 } else { 0.0 }, SOFT)
+    let shown = s.open || (!(s.place is .Home) && !find)
+    if !shown { return }
+    let name = if !s.open { s.name } else if s.place is .Home { "Earbleed" } else { s.name }
+    let t = settle(s.turn.ms(s, v.now_ns, 540.0), 540.0)
+    let (from, scale) = (s.turn_y, s.turn_scale)
+    let k = if s.open { 1.0 } else { t }
+    let size = f.name * mix(1.0, 0.4, shrink) * if scale > 0.0 { mix(scale, 1.0, k) } else { 1.0 }
+    let y = f.head_y + from * (1.0 - k) - 8.0 * shrink
+    let right = if s.open { f.song } else { f.col }
+    let up = !s.trail.is_empty() || s.open
+    at(mut v, "head", 0.0, y, right - if f.phone && s.open { 140.0 } else { 0.0 }, HEAD_H, ui.Style { opacity: clear(p, if scale > 0.0 { 1.0 } else { k }) }) { v =>
+        if up {
+            v.on_click(.Back)
+            v.describe(0, "Back from $name")
+            let near = v.spring("near", if v.hover_within(v.scope_id()) { 3.0 } else { 0.0 }, QUICK)
+            at(mut v, "back", f.g / 2.0 - 9.0 + 3.0 - near, 20.0, 18.0, 18.0, ui.Style { opacity: clear(p, k) }) { v => back_mark(mut v, "m", 18.0, p.dim) }
+        }
+        at(mut v, "t", f.g, 0.0, right - f.g, HEAD_H, ui.Style {}) { v =>
+            music_words(mut v, s, "w", name, right - f.g - if f.phone && s.open { 140.0 } else { 0.0 }, HEAD_H, type_of(size, face_for(name, TITLE), ui.Color.mix_srgb(p.text, p.dim, shrink)))
+            v.describe_heading()
+        }
+    }
+}
+
+priv fn search(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let t = settle(s.turn.ms(s, v.now_ns, 540.0), 540.0)
+    let w = f.col - f.g
+    let text = s.field.value
+    let font = ui.Font.sized(f.name, face_for(text, TITLE))
+    at(mut v, "leave", 0.0, f.head_y, f.g - 4.0, HEAD_H, ui.Style { opacity: clear(p, t) }) { v =>
+        v.on_click(.Back)
+        v.describe(0, "Back")
+        at(mut v, "back", f.g / 2.0 - 9.0, 20.0, 18.0, 18.0, ui.Style {}) { v => back_mark(mut v, "m", 18.0, p.dim) }
+    }
+    // Never quite clear: a field that cannot be seen is refused the keyboard.
+    at(mut v, "find", f.g, f.head_y + 20.0 * (1.0 - t), w, HEAD_H, ui.Style { opacity: clear(p, mix(0.2, 1.0, t)) }) { v =>
+        let rest = untyped(s)
+        let x = v.measure_text(text, font)
+        if !rest.is_empty() && x < w - 40.0 {
+            at(mut v, "ghost", x, 0.0, w - x, HEAD_H, ui.Style {}) { v => music_words(mut v, s, "w", rest, w - x, HEAD_H, type_of(f.name, face_for(rest, TITLE), p.rest)) }
+        }
+        let style = ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if text.is_empty() { p.rest } else { p.text }), caret_ink: .Some(p.red), font, pad: ui.Insets.zero() }
+        v.text_field("field", "Search", s.field, ui.FieldSpec { h: px(HEAD_H), font: .Some(font), style: v.style(style) }, |move change: ui.FieldChange| -> Msg { .Edit(move change) })
+        for key in [ui.KeyIn.Up, .Down, .PageUp, .PageDown, .Home, .End, .Tab, .Enter, .Escape] { v.on_key(key, ui.Mods {}, .Key(key, ui.Mods {})) }
+        let shift = ui.Mods { shift: true }
+        for key in [ui.KeyIn.Up, .Down, .Left, .Right, .Tab] { v.on_key(key, shift, .Key(key, shift)) }
+        if text.is_empty() {
+            for key in [ui.KeyIn.Backspace, .Space, .Left] { v.on_key(key, ui.Mods {}, .Key(key, ui.Mods {})) }
+        }
+        if s.field.selection.caret == text.len && s.field.selection.anchor == text.len { v.on_key(.Right, ui.Mods {}, .Key(.Right, ui.Mods {})) }
+        let cmd = ui.Mods { cmd: true }
+        let letters: Vec<u32> = [',', 'l', 'f', 's', 'r']
+        for ch in letters { v.key(.Char { ch }, cmd, .Key(.Char { ch }, cmd)) }
+    }
+}
+
+/// Words at the top: Search on a phone-sized window, and what an open song can show.
+priv fn corner(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    if !(s.gate is .In) { return }
+    if !s.open {
+        if f.phone && !(s.place is .Find) && (!in_profile(s) || s.profile.line == 0.0) { let _ = word(mut v, p, "Search", .Find, false, f.w - 24.0, 12.0, 32.0) }
+        return
+    }
+    if f.phone {
+        let left = word(mut v, p, "Queue", .OpenTab(.Next), s.tab is .Next, f.w - 24.0, 48.0, 34.0)
+        let _ = word(mut v, p, "Lyrics", .OpenTab(.Lyrics), s.tab is .Lyrics, left + 8.0, 48.0, 34.0)
+    } else if s.tab is .Next {
+        let left = word(mut v, p, if s.live.repeat == "one" { "Repeat one" } else { "Repeat" }, .Repeat, s.live.repeat == "all" || s.live.repeat == "one", f.song - 28.0, 35.0, 44.0)
+        let _ = word(mut v, p, "Shuffle", .Shuffle, s.live.shuffle, left, 35.0, 44.0)
+    }
+}
+
+/// A song sent to the queue flies to the word Queue.
+priv fn flying(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let t = s.flight.ms(s, v.now_ns, 460.0) / 460.0
+    if t >= 1.0 || s.fly.is_empty() { return }
+    let k = t * t * (3.0 - 2.0 * t)
+    let x = f.g + 28.0
+    let to_x = if f.phone { f.g + 52.0 } else { f.w - f.g - 52.0 - 126.0 - 46.0 }
+    let to_y = f.h - 44.0
+    let seen = if k < 0.7 { 1.0 } else { (1.0 - k) / 0.3 }
+    at(mut v, "fly", mix(x, to_x, k), mix(s.fly_y, to_y, k * k), 300.0, f.row_h, ui.Style { opacity: clear(p, seen) }) { v =>
+        music_words(mut v, s, "w", s.fly, 300.0, f.row_h, type_of(mix(17.0, 8.0, k), face_for(s.fly, MEDIUM), p.text))
+    }
+}

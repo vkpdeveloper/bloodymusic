@@ -1,0 +1,324 @@
+namespace earbleed
+
+// A frame uses two clocks. On the way back the covers gather in half
+// a second, leaving the bare line another 350 ms to fall onto the strip.
+struct Thread {
+    f: Frame, z: f32, x: f32, y: f32, high: f32, right: f32, radius: f32, bottom: f32, cord: f32
+    line: f32, pull: f32, position: f32, length: f32 = 0.0, knot: f32 = 0.0
+    tail: Vec<ui.canvas.Pt> = []
+    lengths: Vec<f32> = []
+}
+
+priv fn thread_of(f: Frame, a: Profile) -> Thread {
+    let h = f.h - FOOT
+    let z = if f.phone { std.f32.min(188.0, f.w * 0.55) } else { std.f32.clamp(f.w * 0.29, 200.0, 330.0) }
+    z = std.f32.min(z, std.f32.max(108.0, h - if f.phone { 330.0 } else { 295.0 }))
+    let rx = f.w - f.g
+    let x = rx - z / 2.0 - if f.phone { 40.0 } else { 100.0 }
+    let y = std.f32.min(if f.phone { 206.0 } else { 212.0 }, std.f32.max(128.0, h - z - if f.phone { 146.0 } else { 90.0 }))
+    let bottom = if f.phone { std.f32.min(454.0, h - 94.0) } else { std.f32.min(596.0, h - 52.0) }
+    let r: f32 = if f.phone { 28.0 } else { 39.0 }
+    let g = Thread { f, z, x, y, high: if f.phone { 118.0 } else { 112.0 }, right: rx, radius: r, bottom, cord: if f.phone { 22.0 } else { 24.0 }, line: a.line, pull: a.pull, position: a.front.x }
+    let bend = std.f32.min(bottom, y + if f.phone { 90.0 } else { 170.0 })
+    for i in 0u64..105 {
+        let p = ui.canvas.Pt.new(rx, bottom)
+        if i <= 48 {
+            let t = i.to_f32() / 48.0
+            let q = 1.0 - t
+            p.x = q*q*q*x + 3.0*q*q*t*mix(x, rx, 0.42) + (3.0*q*t*t + t*t*t)*rx
+            p.y = q*q*q*y + 3.0*q*q*t*(y - if f.phone { 34.0 } else { 50.0 }) + 3.0*q*t*t*(y - if f.phone { 44.0 } else { 66.0 }) + t*t*t*bend
+        } else if i <= 56 { p.y = mix(bend, bottom, (i - 48).to_f32() / 8.0) }
+        else {
+            let angle = (i - 56).to_f32() * PI / 24.0
+            p.x += r * (std.f32.cos(angle) - 1.0)
+            p.y += r * std.f32.sin(angle)
+        }
+        if i > 0 {
+            let last = g.tail[i - 1]
+            let (dx, dy) = (p.x - last.x, p.y - last.y)
+            g.length += std.f32.sqrt(dx * dx + dy * dy)
+        }
+        g.tail.push(p)
+        g.lengths.push(g.length)
+    }
+    g.knot = g.lengths[56] / g.length
+    g
+}
+
+priv fn warp(g: Thread, x: f32, y: f32, t: f32) -> ui.canvas.Pt {
+    let k = ease(g.line / 0.62 * 1.5 - (1.0 - t) * 0.5)
+    let u = x
+    let v = y
+    if t >= 0.55 + 0.45 * g.knot {
+        let fe = ease(g.line * 2.0)
+        let scale = mix(26.0 / (2.0 * g.radius - 10.0), 1.0, fe)
+        let ax = g.right - g.radius
+        u = mix(avatar_x(g.f), ax, fe) + (x - ax) * scale
+        v = mix(avatar_y(g.f), g.bottom, fe) + (y - g.bottom) * scale
+        k = unit(g.line * 9.0)
+    }
+    ui.canvas.Pt.new(mix(t * g.f.w, u, k), mix(g.f.h - FOOT, v, k))
+}
+
+priv fn on_tail(g: Thread, q: f32) -> ui.canvas.Pt {
+    let n = unit(q) * g.length
+    let i: u64 = 1
+    while i + 1 < g.tail.len() && g.lengths[i] < n { i += 1 }
+    let k = (n - g.lengths[i - 1]) / std.f32.max(0.001, g.lengths[i] - g.lengths[i - 1])
+    let a = g.tail[i - 1]
+    let b = g.tail[i]
+    warp(g, mix(a.x, b.x, k), mix(a.y, b.y, k), 0.55 + 0.45 * q)
+}
+
+priv fn depth_scale(u: f32) -> f32 { 1.0 / (1.0 + 0.21 * std.f32.max(-1.4, u)) }
+
+priv fn hook(g: Thread, u: f32) -> ui.canvas.Pt {
+    if u < 0.0 { return on_tail(g, -u * if g.pull >= 1.0 { 0.2 } else { g.knot }) }
+    let left: f32 = if g.f.phone { 50.0 } else { 114.0 }
+    let span = g.x - left
+    let far = if g.f.phone { g.right - 44.0 } else { g.x - span * 0.02 }
+    let keys = [(0.0f32, g.x), (1.0, g.x - 0.3 * span), (2.0, g.x - 0.54 * span), (3.0, g.x - 0.72 * span), (5.0, g.x - 0.925 * span), (7.0, left + 0.005 * span), (9.0, left + 0.01 * span), (12.0, mix(left, far, 0.07)), (16.0, mix(left, far, 0.21)), (22.0, mix(left, far, 0.43)), (30.0, mix(left, far, 0.67)), (40.0, mix(left, far, 0.87)), (54.0, far)]
+    let i: u64 = 0
+    while i < 11 && keys[i + 1].0 < u { i += 1 }
+    let (t, x0) = keys[i]
+    let (end, x1) = keys[i + 1]
+    let before = if i > 0 { keys[i - 1] } else { (-1.0f32, g.x + 0.42 * span) }
+    let after = keys[std.num.min(i + 2, 12)]
+    let v = (x1 - before.1) / (end - before.0)
+    let w = (after.1 - x0) / (after.0 - t)
+    let k = unit((u - t) / (end - t))
+    let x = mix(x0, x1, ease(k)) + (end - t) * k * (1.0 - k) * ((1.0 - k) * v - k * w)
+    let scale = depth_scale(u)
+    let up = std.f32.abs(std.f32.sin(PI * (u + g.position))) * (if g.f.phone { 7.0 } else { 11.0 }) * scale * scale * unit(u / 0.6)
+    warp(g, x, mix(g.high, g.y, scale) - up, 0.55 * (1.0 - unit(u / 52.0)))
+}
+
+@derive(Copy)
+struct Hanging { at: ui.canvas.Pt, box: ui.Rect, alpha: f32, width: f32 }
+
+priv fn hanging(g: Thread, i: u64, play: Play) -> Option<Hanging> {
+    let u = i.to_f32() - g.position
+    if u > 50.0 || u < -0.85 || g.pull < 1.0 && u < -0.01 { return .None }
+    let e = unit((g.pull - 0.2 - 0.4 * (1.0 - unit(u / 24.0))) / 0.4)
+    let c = mix(-1.0, u, ease(e))
+    let grow = out_cubic(e) * ease(e)
+    if grow < 0.002 { return .None }
+    let pt = hook(g, c)
+    let scale = if c < 0.0 && g.pull < 1.0 { 1.0f32 } else { depth_scale(c) }
+    let size = g.z * scale * grow * (1.0 + 0.05 * play.peek.x * unit(u))
+    let arm = g.cord * scale * grow + size / 2.0
+    let r = square(pt.x - arm * std.f32.sin(play.swing.angle), pt.y + arm * std.f32.cos(play.swing.angle), size)
+    let alpha = unit(1.0 + (u + 0.3) / 0.55) * unit((50.0 - u) / 14.0)
+    .Some(Hanging { at: pt, box: r, alpha: alpha * mix(0.5 + 0.5 * unit((scale - 0.2) / 0.36), 1.0, play.peek.x), width: std.f32.clamp(scale * 2.0, 0.7, 2.0) })
+}
+
+fn thread_images(mut fb: ui.engine.FrameBuffers, s: State, f: Frame) {
+    let a = s.profile
+    let g = thread_of(f, a)
+    let end = std.num.min(a.plays.len(), g.position.to_u64() + 53)
+    let clip = ui.Rect { x: 0.0, y: 0.0, w: f.w, h: f.h - FOOT }
+    for j in 0..std.num.min(55u64, end) {
+        let i = end - 1 - j
+        let q = a.plays[i]
+        if hanging(g, i, q) is .Some(h) {
+            paint_art(mut fb, s.atlas, q.art, h.box, clip, h.alpha)
+        }
+    }
+}
+
+priv fn line_view(mut v: ui.View<Msg>, s: State, g: Thread, p: Ink) {
+    let position = if s.bend is .Some((at, _)) { at } else { spot(s) }
+    let edge = mix(position, 0.55 + 0.45 * position, ease(g.line / 0.6))
+    let size = ui.Size { w: g.f.w, h: g.f.h }
+    v.canvas_static("far", size, |mut c: ui.canvas.Ctx| -> () {
+        let a = hook(g, 52.0)
+        for i in 1u64..225 {
+            let u = if i <= 72 { 52.0 - i.to_f32() / 2.0 } else if i <= 152 { 16.0 - (i - 72).to_f32() / 8.0 } else { 6.0 - (i - 152).to_f32() / 12.0 }
+            let b = hook(g, u)
+            let color = if 0.55 * (1.0 - u / 52.0) <= edge { p.red } else { p.rest }
+            let k = ease(g.line / 0.6)
+            let width = mix(2.0, std.f32.clamp(depth_scale(u) * 2.3, 0.8, 2.0), k)
+            c.line(a, b, pen(width, color.scale_alpha(mix(1.0, unit((52.0 - u) / 26.0), k))))
+            a = b
+        }
+    })
+    v.canvas_static("loop", size, |mut c: ui.canvas.Ctx| -> () {
+        let a = hook(g, 0.0)
+        let last: f32 = 0.55
+        for i in 1..g.tail.len() {
+            let t = 0.55 + 0.45 * g.lengths[i] / g.length
+            let b = warp(g, g.tail[i].x, g.tail[i].y, t)
+            if last < edge && t > edge {
+                let m = on_tail(g, (edge - 0.55) / 0.45)
+                c.line(a, m, pen(2.0, p.red))
+                a = m
+            }
+            c.line(a, b, pen(2.0, if t <= edge { p.red } else { p.rest }))
+            last = t ; a = b
+        }
+        let start = std.num.max(1u64, g.position.to_u64()) - 1
+        for i in start..std.num.min(s.rows.len(), start + 54) {
+            if hanging(g, i, s.profile.plays[i]) is .Some(h) {
+                c.line(h.at, ui.canvas.Pt.new(h.box.x + h.box.w / 2.0, h.box.y), pen(h.width, p.red.scale_alpha(h.alpha)))
+            }
+        }
+    })
+    if s.profile.seeking {
+        let pt = on_tail(g, position)
+        at(mut v, "seeking", pt.x - 5.0, pt.y - 5.0, 10.0, 10.0, ui.Style { bg: .Some(p.red), corners: .Circle }) { _v => }
+    }
+    if g.pull > 0.98 && marked(s) is .Some(i) {
+        let u = i.to_f32() - g.position
+        if u >= 0.0 && u < 44.0 {
+            let pt = hook(g, u)
+            let r = std.f32.max(2.0, 6.0 * depth_scale(u))
+            at(mut v, "bead", pt.x - r, pt.y - r, 2.0 * r, 2.0 * r, ui.Style { bg: .Some(p.red), corners: .Circle }) { _v => }
+        }
+    }
+}
+
+fn thread_hit(s: State, f: Frame, x: f32, y: f32) -> Aim {
+    let g = thread_of(f, s.profile)
+    let start = std.num.max(1u64, g.position.to_u64()) - 1
+    for i in start..std.num.min(s.rows.len(), start + 54) {
+        if hanging(g, i, s.profile.plays[i]) is .Some(h) && h.box.contains(x, y) { return .Track(i) }
+    }
+    .None
+}
+
+fn thread_view(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let a = s.profile
+    let g = thread_of(f, a)
+    line_view(mut v, s, g, p)
+    let fe = ease(g.line * 2.0)
+    let d = mix(26.0, g.radius * 2.0 - 10.0, fe)
+    let r = square(mix(avatar_x(f), g.right - g.radius, fe), mix(avatar_y(f), g.bottom, fe), d)
+    portrait(mut v, s, p, r, unit(g.line * 12.0), true)
+    let k = unit((a.line - 0.08) / 0.25) * (1.0 - profile_alpha(a))
+    if k > 0.0 { settings(mut v, s, f, p, if f.phone { 1.0 } else { 43.0 }, k, false) }
+    if s.rows.is_empty() { return }
+    let front = std.num.min(s.rows.len() - 1, (a.front.to + 0.5).to_u64())
+    let day = a.plays[front].day
+    let i = if !s.keys && a.aim is .Track(j) { j } else { std.num.min(s.rows.len() - 1, (g.position + 0.5).to_u64()) }
+    let label = unit((a.pull - 0.35) / 0.26)
+    let y = (if f.phone { g.bottom - 30.0 } else { g.y + g.cord + g.z - 72.0 }) + (1.0 - label) * 22.0
+    let w = if f.phone { g.right - g.radius * 2.0 - 14.0 - f.g } else { g.x - g.z / 2.0 - 26.0 - f.g }
+    if label > 0.0 {
+        let z: f32 = if f.phone { 27.0 } else { 40.0 }
+        let h = z + 12.0
+        at(mut v, "title", f.g, y, w, h + 26.0, ui.Style { opacity: clear(p, label) }) { v =>
+            v.on_click(.Profile(.Track(i)))
+            let active = a.aim is .Track(_) || v.hover_within(v.scope_id())
+            let name = s.rows[i].name
+            music_words(mut v, s, "song", name, w, h, type_of(z, face_for(name, TITLE), row_ink(p, active).text))
+            at(mut v, "artist", 0.0, h, w, 24.0, ui.Style {}) { v =>
+                music_words(mut v, s, "w", s.rows[i].note, w, 24.0, type_of(16.0, REGULAR, p.dim))
+            }
+        }
+    }
+    let alpha = unit((a.pull - 0.19) / 0.26)
+    if alpha == 0.0 { return }
+    let dy = if f.phone { g.bottom + 46.0 } else { g.bottom - 6.0 }
+    let width = g.right - f.g - if f.phone { 0.0 } else { 2.0 * g.radius + 26.0 }
+    let cols = std.num.min(a.days.len(), std.f32.max(1.0, std.f32.floor(width / 60.0)).to_u64())
+    let rows = std.num.max(1u64, ((f.h - FOOT - dy) / 34.0).to_u64())
+    let count = std.num.min(a.days.len(), cols * rows)
+    let start = std.num.min(a.days.len() - count, std.num.max(day, count / 2) - count / 2)
+    let step = width / cols.to_f32()
+    for n in 0..count {
+        let j = start + count - 1 - n
+        let words = a.days[j].label.split(" ")
+        let title = a.days[j].label.clone()
+        if words.len() > 1 && (std.num.parse_u64(words[0]) ?? 0) > 0 {
+            if j + 1 < start + count { title = words[0].clone() }
+            else if words[1].len > 3 && words[1].is_char_boundary(3) { title = "${words[0]} ${words[1][0..3]}" }
+        }
+        let x = f.g + (n % cols).to_f32() * step
+        let top = dy + (n / cols).to_f32() * 34.0 + (1.0 - alpha) * 14.0
+        at(mut v, "day$j", x, top, step, 34.0, ui.Style { opacity: clear(p, alpha) }) { v =>
+            v.on_click(.Profile(.Day(j)))
+            let on = day == j || v.hover_within(v.scope_id())
+            music_words(mut v, s, "w", title, step, 34.0, type_of(if step < 75.0 { 13.0 } else { 14.0 }, REGULAR, if on { p.text } else { p.dim }))
+        }
+    }
+    if a.pull < 0.86 { return }
+    let last_x: f32 = -200.0
+    let last_y: f32 = -200.0
+    for j in day..a.days.len() {
+        let u = a.days[j].first.to_f32() - g.position
+        if u < -0.25 || u > 32.0 { continue }
+        let pt = hook(g, u)
+        let w1 = std.f32.min(132.0, v.measure_text(a.days[j].label, ui.Font.sized(14.0, REGULAR)) + 4.0)
+        let x = std.f32.clamp(pt.x - w1 / 2.0, 8.0, f.w - w1 - 8.0)
+        let ty = pt.y - 32.0
+        if ty < 92.0 || std.f32.abs(x - last_x) < 100.0 && std.f32.abs(ty - last_y) < 24.0 { continue }
+        let covered = for idx in g.position.to_u64()..std.num.min(s.rows.len(), g.position.to_u64() + 52) {
+            if hanging(g, idx, a.plays[idx]) is .Some(h) && h.box.x < x + w1 && h.box.x + h.box.w > x && h.box.y < ty + 24.0 && h.box.y + h.box.h > ty { break true }
+        } else { false }
+        if covered { continue }
+        last_x = x ; last_y = ty
+        at(mut v, "tag$j", x, ty, w1, 24.0, ui.Style { opacity: clear(p, unit((a.pull - 0.86) / 0.14)) }) { v =>
+            v.on_click(.Profile(.Day(j)))
+            music_words(mut v, s, "w", a.days[j].label, w1, 24.0, type_of(14.0, REGULAR, p.dim))
+        }
+    }
+}
+
+fn go_to_day(mut a: Profile, i: u64) {
+    let target = i.to_f32()
+    // A distant date should travel at most seven covers in either direction.
+    let d = target - a.front.x
+    if std.f32.abs(d) > 8.0 { a.front.x = target - std.f32.clamp(d, -7.0, 7.0) }
+    a.front.to = target
+}
+
+priv fn tail_position(g: Thread, x: f32, y: f32, radius: f32) -> Option<f32> {
+    let distance = radius * radius
+    let at: Option<f32> = .None
+    for i in 1..g.tail.len() {
+        let a = g.tail[i - 1]
+        let b = g.tail[i]
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let t = unit(((x - a.x) * dx + (y - a.y) * dy) / std.f32.max(0.001, dx * dx + dy * dy))
+        let (u, v) = (a.x + t * dx - x, a.y + t * dy - y)
+        if u * u + v * v < distance {
+            distance = u * u + v * v
+            at = .Some(mix(g.lengths[i - 1], g.lengths[i], t) / g.length)
+        }
+    }
+    at
+}
+
+@derive(Copy)
+struct Swing { angle: f32 = 0.0, v: f32 = 0.0, x: f32 = -1.0, vx: f32 = 0.0 }
+
+// The attachment leads the cover. A change in its horizontal velocity
+// sets the pendulum moving, with shorter cords settling faster.
+priv fn swing_covers(mut a: Profile, f: Frame, dt: f32, calm: bool) -> bool {
+    let g = thread_of(f, a)
+    let busy = false
+    for i in 0..a.plays.len() {
+        if calm || i.to_f32() < g.position - 1.0 || i.to_f32() > g.position + 50.0 {
+            a.plays[i].swing = Swing {}
+            continue
+        }
+        let .Some(h) = hanging(g, i, a.plays[i]) else { a.plays[i].swing = Swing {} ; continue }
+        let q = a.plays[i].swing
+        let x = h.at.x
+        if dt > 0.0 && q.x >= 0.0 {
+            let scale = h.box.w / g.z
+            let vx = (x - q.x) / dt
+            let dv = std.f32.clamp((vx - q.vx) / g.z / std.f32.max(0.25, scale), -5.0, 5.0)
+            q.vx = vx
+            q.v += dv * if g.pull < 1.0 { 0.13 } else { 0.17 }
+            q.v -= (51.84 / std.f32.clamp(scale, 0.3, 1.2) * q.angle + 4.2 * q.v) * dt
+            q.angle = std.f32.clamp(q.angle + q.v * dt, -0.17, 0.17)
+            if std.f32.abs(q.angle) * h.box.w < 0.35 && std.f32.abs(q.v) * h.box.w < 2.0 {
+                q.angle = 0.0 ; q.v = 0.0
+            } else { busy = true }
+        }
+        q.x = x
+        a.plays[i].swing = q
+    }
+    busy
+}

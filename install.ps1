@@ -1,5 +1,5 @@
-# Installs or updates Bloody Music on Windows:
-#   irm https://raw.githubusercontent.com/vkpdeveloper/bloodymusic/main/install.ps1 | iex
+# Installs or updates Earbleed on Windows:
+#   irm https://raw.githubusercontent.com/vkpdeveloper/earbleed/main/install.ps1 | iex
 & {
     $ErrorActionPreference = "Stop"
     # Windows PowerShell downloads many times slower while it draws its progress bar.
@@ -7,19 +7,19 @@
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
     if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Major -lt 10) {
-        throw "Bloody Music needs 64-bit Windows 10 or later."
+        throw "Earbleed needs 64-bit Windows 10 or later."
     }
-    if (Get-Process "Bloody Music" -ErrorAction SilentlyContinue) {
-        throw "Bloody Music is open. Quit it, then run this again."
+    if (Get-Process "Earbleed" -ErrorAction SilentlyContinue) {
+        throw "Earbleed is open. Quit it, then run this again."
     }
 
     # An address with the packages and SHA256SUMS. The build tests new packages with it.
-    $from = $env:BLOODY_MUSIC_FROM
-    if (-not $from) { $from = "https://github.com/vkpdeveloper/bloodymusic/releases/latest/download" }
+    $from = $env:EARBLEED_FROM
+    if (-not $from) { $from = "https://github.com/vkpdeveloper/earbleed/releases/latest/download" }
     $programs = "$env:LOCALAPPDATA\Programs"
-    $app = "$programs\Bloody Music"
+    $app = "$programs\Earbleed"
     # Next to where the app goes, so putting it in place is only a rename.
-    $work = "$programs\.bloody-music-$([guid]::NewGuid().ToString('N'))"
+    $work = "$programs\.earbleed-$([guid]::NewGuid().ToString('N'))"
 
     function Save-File($address, $path, $sha256) {
         Invoke-WebRequest $address -OutFile $path -UseBasicParsing
@@ -30,14 +30,14 @@
 
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
-        Write-Host "Downloading Bloody Music"
-        $file = "bloodymusic-windows-x64.zip"
+        Write-Host "Downloading Earbleed"
+        $file = "earbleed-windows-x64.zip"
         Invoke-WebRequest "$from/SHA256SUMS" -OutFile "$work\SHA256SUMS" -UseBasicParsing
         $sum = Get-Content "$work\SHA256SUMS" | Where-Object { $_.EndsWith(" $file") }
         Save-File "$from/$file" "$work\$file" "$sum".Split(" ")[0]
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory("$work\$file", $work)
-        $new = "$work\Bloody Music"
+        $new = "$work\Earbleed"
 
         # The library that plays the music comes from the builds that mpv.io links to.
         if (Test-Path "$app\libmpv-2.dll") {
@@ -62,9 +62,9 @@
         Remove-Item $work -Recurse -Force
     }
 
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Bloody Music.lnk")
-    $shortcut.TargetPath = "$app\Bloody Music.exe"
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Earbleed.lnk")
+    $shortcut.TargetPath = "$app\Earbleed.exe"
     $shortcut.WorkingDirectory = $app
     $shortcut.Save()
-    Write-Host "Installed. Open Bloody Music from the Start menu."
+    Write-Host "Installed. Open Earbleed from the Start menu."
 }

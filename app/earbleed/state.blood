@@ -1,0 +1,790 @@
+namespace earbleed
+
+const HOME_URL: str = "https://music.youtube.com/"
+const NEW_URL: str = "https://music.youtube.com/new_releases"
+const EXPLORE_URL: str = "https://music.youtube.com/explore"
+const HISTORY_URL: str = "https://music.youtube.com/history"
+const LIBRARY_URL: str = "https://music.youtube.com/library"
+
+@derive(Copy, Eq)
+enum Kind {
+    Song, Playlist, Album, Artist, Podcast, Page
+    // A quiet line that names the rows below it, and a pair of plain words.
+    Label, Fact
+    // A search made earlier.
+    Past
+}
+
+struct Card {
+    name: str
+    kind: Kind
+    note: str = ""
+    time: str = ""
+    cover: str = ""
+    url: str = ""
+    liked: bool = false
+    row: u64 = 0
+    replay: u64 = 0
+    // The search answer that brought this row.
+    born: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum Place { Home, List, Find, Account, Keys }
+
+@derive(Copy, Eq)
+enum Tab { Lyrics, Next }
+
+/// How far the listener is with signing in. Only `In` shows music.
+@derive(Copy, Eq)
+enum Gate { Loading, Choose, Waiting, Signing, In }
+
+@derive(Copy, Eq)
+enum Theme { System, Dark, Light }
+
+@derive(Copy, Eq)
+enum Act { PlayNext, Add, Remove, Like, Copy, Play }
+
+/// A place to come back to, as it was left.
+struct Visit { history: u64 = 0, offset: f32 = 0.0, place: Place, name: str, url: str, query: str, rows: Vec<Card>, sel: Option<u64>, turned: str }
+
+/// One picture in the frame. The newest wipes in over the ones below.
+struct Picture { key: str, down: bool
+    // When it was first wanted, and when it began to show.
+    start: std.cell.Cell<u64> = std.cell.Cell.new(0u64), asked: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+}
+
+@derive(std.Json)
+struct Command { action: str, value: str = "", row: u64 = 0 }
+
+struct State {
+    profile: Profile = Profile {}
+    atlas: Atlas = Atlas {}
+    restore: Option<f32> = .None
+    live: Live = Live {}
+    covers: Map<str, Cover> = Map.new()
+    emoji: Vec<Emoji> = []
+    wanted_emoji: std.cell.Cell<Glyph> = std.cell.Cell.new(Glyph {})
+    cover_serial: u64 = 0
+    cover_order: Vec<str> = []
+    // Drawing counts frames and marks the covers it shows, so only those are decoded.
+    frame: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    pending: Vec<Command> = []
+    error: str = ""
+
+    gate: Gate = .Loading
+    browser: str = ""
+    button: Cue = Cue {}
+    pressing: bool = false
+    arrival: Arrival = Arrival {}
+    disc: Disc = Disc {}
+    theme: Theme = .System
+    // What the system asks for: its own theme, and less motion.
+    system_light: bool = false
+    calm: bool = false
+
+    place: Place = .Home
+    open: bool = false
+    tab: Tab = .Lyrics
+    // The names on Home, the rows of the list on screen, and the queue.
+    names: Vec<Card> = []
+    rows: Vec<Card> = []
+    queue: Vec<Card> = []
+    // The heading, page and picture of the list on screen. `turned` is the page of the name on Home it came from.
+    name: str = ""
+    url: str = ""
+    turned: str = ""
+    trail: Vec<Visit> = []
+    // Counts lists, so each one starts at its top.
+    visit: u64 = 0
+    page_target: u64 = 0
+    // The page the helper has, or is loading.
+    page_url: str = ""
+    more_sent: u64 = 0
+    hold_history: bool = false
+    // The first cover of each page seen, for its name on Home.
+    page_covers: Map<str, str> = Map.new()
+
+    // The row the listener is on, and the action within it when a row shows its actions.
+    sel: Option<u64> = .None
+    acting: bool = false
+    action: Option<u64> = .None
+    confirm: bool = false
+    // Set by the keyboard, cleared when the mouse really moves.
+    keys: bool = true
+    mouse_x: std.cell.Cell<f32> = std.cell.Cell.new(0.0f32)
+    mouse_y: std.cell.Cell<f32> = std.cell.Cell.new(0.0f32)
+    // Counts moves, so a delayed message can tell whether its row is still the one.
+    moves: u64 = 0
+
+    field: ui.TextField = ui.TextField {}
+    /// Whether the search field has the keyboard. It takes a frame or two after search opens.
+    in_field: bool = false
+    // The best match in full. The part not typed yet is shown in grey.
+    ghost: str = ""
+    past: Vec<str> = []
+    // Titles seen before, for an answer to the first letters.
+    known: Vec<Card> = []
+
+    // The page or playlist the music was started from.
+    from: str = ""
+    // The song before this one, which it pushes out of the bottom row.
+    was_title: str = ""
+    was_artist: str = ""
+    forward: bool = true
+    // Shown instead of the playing song's cover while a row is pointed at.
+    look: str = ""
+    pictures: Vec<Picture> = []
+    // Where the line is held, and how far it is pulled.
+    bend: Option<(f32, f32)> = .None
+    fly: str = ""
+    fly_y: f32 = 0.0
+
+    // The part of the list on screen, read back after each frame.
+    scrolled: f32 = 0.0
+    shown_h: f32 = 0.0
+    shown_w: f32 = 0.0
+    reveal_row: Option<u64> = .None
+    sheet_move: f32 = 0.0
+    first: u64 = 0
+    view: std.cell.Cell<Frame> = std.cell.Cell.new(frame_of(1280.0, 820.0, false))
+
+    // One-off movements. Everything else follows a spring.
+    moving: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    rise: Cue = Cue {}
+    turn: Cue = Cue {}
+    // How far below its place the heading starts, and at what size. At size 0 it fades in.
+    turn_y: f32 = 0.0
+    turn_scale: f32 = 1.0
+    returned: Cue = Cue {}
+    // Names on Home from `opened_at` down have just appeared.
+    opened: Cue = Cue {}
+    opened_at: u64 = 0
+    answer: Cue = Cue {}
+    actions: Cue = Cue {}
+    say: Cue = Cue {}
+    ring: Cue = Cue {}
+    ring_x: f32 = 0.5
+    ring_pull: f32 = 0.0
+    bump: Cue = Cue {}
+    flight: Cue = Cue {}
+    loud: Cue = Cue {}
+    drops: [Drop; 3] = [Drop {}, Drop {}, Drop {}]
+    song: Song = Song {}
+}
+
+enum Msg {
+    Point(u64), Unpoint(u64), Away, Rested(u64), Rest(u64)
+    Press(u64), Start(u64), Actions(u64), Act(u64, Act)
+    Key(ui.KeyIn, ui.Mods), Typed(str), Edit(ui.FieldChange), Ask(str), Complete
+    Find, OpenTab(Tab), Song, Back, Account
+    Toggle, Step(bool), Shuffle, Repeat, Volume(f32)
+    Pull(f32, f32), Release, Line(u64)
+    Profile(Aim), Touch(ui.InputEvent), Wake, SignIn
+}
+
+const ROOT: str = "root"
+fn root_id() -> ui.Id { ui.key(ROOT) }
+fn field_id() -> ui.Id { root_id().child("find").child("b").child("field") }
+
+/// The list the arrows move through: names on Home, a page, search, or the queue.
+fn list_id(s: State) -> ui.Id {
+    if s.open { return root_id().child("queue").child("b").child("rows") }
+    if s.place is .Home { return root_id().child("names").child("b").child("rows") }
+    root_id().child("list").child("b").child("rows${s.visit}")
+}
+
+fn listed(s: State) -> view Vec<Card> {
+    if s.open { s.queue } else if s.place is .Home { s.names } else { s.rows }
+}
+
+fn playing(s: State, card: Card) -> bool {
+    if card.kind is .Song {
+        if !s.open && s.place is .List && s.from != s.url { return false }
+        if !s.open && s.place is .Find && !s.from.is_empty() { return false }
+        if card.row != 0 && s.live.playingRow != 0 && (s.open || s.place is .List) {
+            if card.row == s.live.playingRow { return true }
+            // History can have new row numbers after a refresh.
+            if s.open || s.url != HISTORY_URL || watch_video_id(card.url) != s.live.videoId { return false }
+            return !s.rows.any(|other: Card| -> bool { other.row == s.live.playingRow })
+        }
+        return !s.live.videoId.is_empty() && watch_video_id(card.url) == s.live.videoId
+    }
+    !card.url.is_empty() && card.url == s.from
+}
+
+priv fn selectable(card: Card) -> bool { !(card.kind is .Label) && (!(card.kind is .Fact) || !card.note.is_empty()) }
+
+fn send(mut s: State, action: str, value: str = "", row: u64 = 0) {
+    if s.pending.len() < 32 { s.pending.push(Command { action: action.clone(), value: value.clone(), row }) }
+}
+
+// ---- The names on Home ----
+
+fn list_names(mut s: State) {
+    let was = s.names.len()
+    let kept = if s.place is .Home && !s.open && s.sel is .Some(i) && i < was { s.names[i].url.clone() } else { "" }
+    s.names = if s.gate is .In { home_names(s) } else { [] }
+    if s.names.len() > was && was > 0 && !in_air(s) {
+        // Names that have not been drawn yet still rise with the rest.
+        if s.opened.seen.get() == s.opened.n { s.opened_at = was }
+        s.opened.play()
+    }
+    if !kept.is_empty() {
+        let before = s.sel
+        s.sel = .None
+        for i in 0..s.names.len() { if s.names[i].url == kept { s.sel = .Some(i) } }
+        if s.keys && before != s.sel { s.reveal_row = s.sel }
+    }
+}
+
+fn page(name: str, url: str, cover: str = "") -> Card {
+    Card { name: name.clone(), kind: .Page, url: url.clone(), cover: cover.clone() }
+}
+
+priv fn home_names(s: State) -> Vec<Card> {
+    let names: Vec<Card> = [page("For you", HOME_URL, s.page_covers.lookup(HOME_URL) ?? ""), page("New releases", NEW_URL, s.page_covers.lookup(NEW_URL) ?? "")]
+    let history = page("History", HISTORY_URL, s.page_covers.lookup(HISTORY_URL) ?? "")
+    let added = false
+    for item in s.live.playlists {
+        names.push(live_card(item))
+        if item.url == "${HOME_URL}playlist?list=LM" {
+            names.push(history.clone())
+            added = true
+        }
+    }
+    // These come last, so they wait until the playlists above them are known.
+    if s.live.settled {
+        if !added { names.push(move history) }
+        names.push(page("Explore", EXPLORE_URL, s.page_covers.lookup(EXPLORE_URL) ?? ""))
+        names.push(page("Library", LIBRARY_URL, s.page_covers.lookup(LIBRARY_URL) ?? ""))
+    }
+    names
+}
+
+priv fn reset_scroll(mut s: State) {
+    s.first = 0
+    s.restore = .None
+    s.reveal_row = .None
+    s.sheet_move = 0.0
+    s.scrolled = 0.0
+    s.shown_h = 0.0
+}
+
+fn enter(mut s: State, gate: Gate) {
+    if gate is .Waiting || s.gate is .Waiting && gate is .Choose { s.button.play() }
+    // Keep the same flight through confirmation or play it back from its current pose.
+    if s.gate is .Signing && s.arrival.active && gate is .Choose {
+        s.arrival.back = s.arrival.t
+        s.arrival.active = s.arrival.back > 0.0 && !s.calm
+    } else if !(s.gate is .Signing && gate is .In) {
+        s.arrival = Arrival {}
+    }
+    if gate is .Choose && !s.arrival.active { s.browser = "" }
+    s.pressing = false
+    s.gate = gate
+    s.place = .Home
+    s.open = false
+    s.trail.clear()
+    s.turned = ""
+    s.name = ""
+    s.sel = .None
+    s.look = ""
+    list_names(mut s)
+    reset_scroll(mut s)
+    s.moves += 1
+    s.acting = false
+    s.confirm = false
+    s.bend = .None
+    s.opened_at = 0
+    s.opened.play()
+    s.turn.play()
+    s.turn_y = 20.0
+    s.turn_scale = 0.0
+}
+
+// ---- Rows under the pointer or the keyboard ----
+
+priv fn first_row(s: State) -> Option<u64> {
+    let rows = listed(s)
+    for i in 0..rows.len() { if selectable(rows[i]) { return .Some(i) } }
+    .None
+}
+
+/// The picture shows the row at once. The mouse can cross many, so the rest waits until it stops.
+fn pick(mut s: State, to: Option<u64>, mut cmds: ui.Cmds<Msg>) {
+    if to == s.sel { return }
+    let forward = if s.sel is .Some(a) && to is .Some(b) { b >= a } else { true }
+    s.sel = to
+    s.acting = false
+    s.action = .None
+    s.confirm = false
+    s.moves += 1
+    if to is .Some(i) {
+        let cover = cover_of(listed(s)[i])
+        if !s.open && s.gate is .In { show(mut s, cover, forward) }
+        cmds.after(std.time.millis(120), .Rested(s.moves))
+    } else {
+        cmds.after(std.time.millis(90), .Rest(s.moves))
+    }
+}
+
+/// Moves the selection by `step`, over the quiet lines, and keeps it in view.
+priv fn walk(mut s: State, step: i64, mut cmds: ui.Cmds<Msg>) {
+    let n = listed(s).len().to_i64()
+    if n == 0 { return }
+    // With no row chosen, down starts at the top and up at the bottom.
+    let i = step + if s.sel is .Some(now) { now.to_i64() } else if step > 0 { -1 } else { n }
+    i = std.num.clamp(i, 0, n - 1)
+    let way: i64 = if step > 0 && i < n - 1 || i == 0 { 1 } else { -1 }
+    for _ in 0..n {
+        if selectable(listed(s)[i.to_u64()]) { break }
+        let next = i + way
+        if next < 0 || next >= n { way = -way } else { i = next }
+    }
+    if !selectable(listed(s)[i.to_u64()]) { return }
+    pick(mut s, .Some(i.to_u64()), mut cmds)
+    s.reveal_row = s.sel
+}
+
+// A song is pointed at, and it has no cover.
+const NO_COVER: str = "none"
+
+fn cover_of(card: Card) -> str { if card.kind is .Song && card.cover.is_empty() { NO_COVER } else { card.cover.clone() } }
+
+/// Puts a cover in the picture. Empty means the playing song again.
+fn show(mut s: State, cover: str, forward: bool) {
+    s.look = cover.clone()
+    refresh_picture(mut s, forward)
+}
+
+priv fn wanted_picture(s: State) -> str {
+    if !(s.gate is .In) { return "" }
+    // On a phone-sized window the picture sits beside the playing song, and is always its cover.
+    let looking = !s.open && !s.look.is_empty() && !s.view.get().phone
+    if looking { return if s.look == NO_COVER { "" } else { s.look.clone() } }
+    if !s.live.videoId.is_empty() { return s.live.cover.clone() }
+    for card in s.names { if !card.cover.is_empty() { return card.cover.clone() } }
+    ""
+}
+
+fn refresh_picture(mut s: State, forward: bool = true) {
+    let key = wanted_picture(s)
+    if s.pictures.len() > 0 && s.pictures[s.pictures.len() - 1].key == key { return }
+    if in_air(s) { s.pictures.clear() }
+    s.pictures.push(Picture { key: move key, down: forward })
+    if s.pictures.len() > 4 { let _ = s.pictures.remove(0) catch { std.NotFound {} => return } }
+}
+
+// ---- Going to a place and back ----
+
+priv fn leave(mut s: State) {
+    if s.trail.len() == 40 { let _ = s.trail.remove(0) catch { std.NotFound {} => return } }
+    let place = s.place
+    let rows = if place is .List | .Find | .Account { s.rows.clone() } else { [] }
+    s.trail.push(Visit { history: s.live.historyId, offset: s.scrolled, place, name: s.name.clone(), url: s.url.clone(), query: s.field.value.clone(), rows: move rows, sel: s.sel, turned: s.turned.clone() })
+}
+
+/// Clears the way for another list. The heading comes from `from` points lower, at `scale` of its size.
+priv fn arrive(mut s: State, place: Place, name: str, from: f32, scale: f32) {
+    s.place = place
+    s.name = name.clone()
+    s.url = ""
+    s.turned = ""
+    s.rows.clear()
+    s.sel = .None
+    s.acting = false
+    s.confirm = false
+    s.look = ""
+    s.visit += 1
+    s.moves += 1
+    reset_scroll(mut s)
+    s.more_sent = 0
+    s.rise.play()
+    s.turn.play()
+    s.turn_y = from
+    s.turn_scale = scale
+}
+
+priv fn ask_page(mut s: State, url: str, history: u64 = 0) {
+    if s.page_url == url && url != HISTORY_URL { return }
+    let reuse = url == HISTORY_URL && s.page_url == url && s.live.view == "history" && !s.live.loading &&
+        (if history == 0 { !s.hold_history } else { history == s.live.historyId })
+    s.hold_history = false
+    s.page_url = url.clone()
+    s.page_target = std.num.max(s.page_target, s.live.page) + 1
+    send(mut s, "open", url, history)
+    if reuse {
+        if s.rows.is_empty() {
+            let rows = page_rows(s.live, url)
+            if s.place is .Account { profile_history(mut s, move rows) }
+            else { list_page(mut s, move rows) }
+        }
+        return
+    }
+    s.live.loading = true
+    s.live.historyId = 0
+    s.live.more = false
+    s.live.shelves.clear()
+}
+
+fn open_card(mut s: State, card: Card, mut cmds: ui.Cmds<Msg>) {
+    let home = s.place is .Home
+    let at = s.sel
+    // The name itself moves up to become the heading.
+    let from = if at is .Some(i) { list_top(s) + i.to_f32() * row_height(s) - s.scrolled + (row_height(s) - HEAD_H) / 2.0 - s.view.get().head_y } else { 20.0 }
+    let scale: f32 = if home { 1.0 } else if at is .Some(_) { 0.43 } else { 1.0 }
+    leave(mut s)
+    arrive(mut s, .List, card.name, from, scale)
+    s.url = card.url.clone()
+    if home { s.turned = card.url.clone() }
+    if card.url != HISTORY_URL && s.page_url == card.url && !s.live.shelves.is_empty() { list_page(mut s, page_rows(s.live, card.url)) } else {
+        if card.url != HISTORY_URL { s.page_url = "" }
+        ask_page(mut s, card.url)
+    }
+    if !card.cover.is_empty() { show(mut s, card.cover, true) }
+    cmds.after(std.time.millis(1400), .Rest(s.moves))
+}
+
+priv fn open_find(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
+    s.open = false
+    if !(s.place is .Find) {
+        leave(mut s)
+        s.field.set("")
+        s.in_field = false
+        arrive(mut s, .Find, "Search", 20.0, 0.0)
+    }
+    if !text.is_empty() { s.field.set("${s.field.value}$text") }
+    find_rows(mut s, mut cmds)
+}
+
+/// Goes back one place, to the row it was left from.
+fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.open {
+        shut(mut s, mut cmds)
+        return
+    }
+    let profile = in_profile(s)
+    if profile && profile_back(mut s) { return }
+    let visit = s.trail.pop() catch { std.NotFound {} => return }
+    let turned = s.turned.clone()
+    let keys = s.keys
+    arrive(mut s, visit.place, visit.name, if visit.place is .Find { 20.0 } else { 0.0 }, 0.0)
+    match visit.place {
+        .Home => {
+            s.trail.clear()
+            s.returned.play()
+            s.sel = if keys { visit.sel } else { .None }
+            for i in 0..s.names.len() { if keys && !turned.is_empty() && s.names[i].url == turned { s.sel = .Some(i) } }
+            // This name comes down from the heading while the others part around it.
+            s.turned = move turned
+        }
+        .Account => resume_profile(mut s, move visit.rows, visit.history)
+        .Keys => key_rows(mut s)
+        .Find => {
+            s.field.set(visit.query)
+            s.rows = move visit.rows
+        }
+        .List => {
+            s.url = visit.url.clone()
+            s.turned = visit.turned.clone()
+            s.rows = move visit.rows
+            ask_page(mut s, visit.url, if visit.url == HISTORY_URL { visit.history } else { 0 })
+        }
+    }
+    if !(visit.place is .Home) { s.sel = if keys { visit.sel } else { .None } }
+    land(mut s, mut cmds)
+    if profile {
+        s.restore = .Some(visit.offset)
+        s.reveal_row = .None
+    }
+}
+
+/// Shows the row that was returned to, without a scroll from the top.
+priv fn land(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.sel else { return }
+    if i >= listed(s).len() {
+        s.sel = .None
+        return
+    }
+    if !s.open {
+        s.look = cover_of(listed(s)[i])
+        cmds.after(std.time.millis(120), .Rested(s.moves))
+    }
+    s.reveal_row = s.sel
+}
+
+fn open_song(mut s: State, tab: Tab, mut cmds: ui.Cmds<Msg>) {
+    if s.live.videoId.is_empty() { return }
+    if s.open && s.tab == tab { return }
+    if !s.open {
+        s.open = true
+        s.look = ""
+        s.moves += 1
+    }
+    s.tab = tab
+    s.sel = .None
+    s.acting = false
+    s.rise.play()
+    reset_scroll(mut s)
+    s.song.fresh.play()
+    if tab is .Lyrics { send(mut s, "lyrics") } else {
+        for i in 0..s.queue.len() { if playing(s, s.queue[i]) { s.sel = .Some(i) } }
+        land(mut s, mut cmds)
+        // The playing song is at the top, with what comes next below it.
+        if s.sel is .Some(i) { s.restore = .Some(i.to_f32() * row_height(s)) }
+        if !s.keys { s.sel = .None }
+    }
+}
+
+fn shut(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.open { return }
+    s.open = false
+    s.acting = false
+    s.sel = .None
+    reset_scroll(mut s)
+    if in_profile(s) { return }
+    if s.keys {
+        s.sel = first_row(s)
+        for i in 0..listed(s).len() { if playing(s, listed(s)[i]) { s.sel = .Some(i) } }
+        land(mut s, mut cmds)
+    }
+}
+
+// ---- Playing ----
+
+fn pluck(mut s: State, at: f32, pull: f32) {
+    s.ring_x = std.f32.clamp(at, 0.02, 0.98)
+    s.ring_pull = pull
+    s.ring.play()
+}
+
+fn spot(s: State) -> f32 {
+    if s.live.duration <= 0.0 { return 0.0 }
+    std.f64.clamp(s.live.position / s.live.duration, 0.0, 1.0).to_f32()
+}
+
+priv fn toggle(mut s: State) {
+    if s.live.videoId.is_empty() { return }
+    send(mut s, "toggle")
+    pluck(mut s, 0.07, if s.live.playing { 9.0 } else { 24.0 })
+}
+
+priv fn step(mut s: State, forward: bool) {
+    if s.live.videoId.is_empty() { return }
+    if !forward && s.live.position > 4.0 {
+        seek(mut s, 0.0)
+        pluck(mut s, 0.02, 12.0)
+        return
+    }
+    s.forward = forward
+    send(mut s, if forward { "next" } else { "previous" })
+    pluck(mut s, if forward { 0.07 } else { 0.93 }, 26.0)
+}
+
+fn seek(mut s: State, seconds: f64) {
+    s.live.position = std.f64.clamp(seconds, 0.0, std.f64.max(0.0, s.live.duration - 1.0))
+    send(mut s, "seek", "${s.live.position}")
+}
+
+priv fn skip(mut s: State, seconds: f64) {
+    if s.live.videoId.is_empty() { return }
+    seek(mut s, s.live.position + seconds)
+    pluck(mut s, spot(s), 12.0)
+}
+
+/// Plays a page, or a song within the list it is in.
+priv fn start(mut s: State, card: Card) {
+    if playing(s, card) {
+        toggle(mut s)
+        return
+    }
+    s.forward = true
+    pluck(mut s, 0.07, 26.0)
+    if card.kind is .Song {
+        send(mut s, if s.open { "jump" } else if s.place is .List | .Account { "open" } else { "radio" }, card.url, card.row)
+    } else {
+        send(mut s, "play", card.url)
+    }
+}
+
+fn row_actions(s: State, card: Card) -> Vec<(Act, str)> {
+    if card.url.is_empty() { return [] }
+    if !(card.kind is .Song) { return [(.Play, "Play"), (.Copy, "Copy link")] }
+    let list: Vec<(Act, str)> = [(.PlayNext, "Play next")]
+    if s.open { list.push((.Remove, "Remove")) } else { list.push((.Add, "Add to queue")) }
+    if !s.live.account.is_empty() { list.push((.Like, if card.liked { "Liked" } else { "Like" })) }
+    list.push((.Copy, "Copy link"))
+    list
+}
+
+priv fn act(mut s: State, i: u64, what: Act) {
+    if i >= listed(s).len() { return }
+    let card = listed(s)[i].clone()
+    match what {
+        .Play => start(mut s, card)
+        .Copy => send(mut s, "copy", card.url)
+        .Like => {
+            // Shown at once. The next answer from the helper confirms it.
+            send(mut s, if card.liked { "unlike" } else { "like" }, card.url)
+            mark_liked(mut s, card.url, !card.liked)
+            s.bump.play()
+            return
+        }
+        .Remove => { let _ = queue_action(mut s, "remove", card) ; send(mut s, "remove", card.url, card.row) }
+        .PlayNext | .Add => {
+            let action = if what is .Add { "add" } else { "nextInQueue" }
+            let _ = queue_action(mut s, action, card)
+            send(mut s, action, card.url, card.row)
+            s.fly = card.name.clone()
+            s.fly_y = list_top(s) + i.to_f32() * row_height(s) - s.scrolled
+            s.flight.play()
+        }
+    }
+    s.acting = false
+    s.action = .None
+    if s.sel is .Some(at) && at >= listed(s).len() { s.sel = .None }
+}
+
+priv fn mark_liked(mut s: State, url: str, liked: bool) {
+    for i in 0..s.rows.len() { if s.rows[i].url == url { s.rows[i].liked = liked } }
+    for i in 0..s.queue.len() { if s.queue[i].url == url { s.queue[i].liked = liked } }
+}
+
+priv fn press(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= listed(s).len() { return }
+    if s.acting {
+        s.acting = false
+        return
+    }
+    let card = listed(s)[i].clone()
+    if !(s.sel == .Some(i)) && !(card.kind is .Fact | .Label) { s.sel = .Some(i) }
+    if s.place is .Find && !s.open && selectable(card) && !(card.kind is .Past) { remember(mut s, card.name) }
+    match card.kind {
+        .Song => start(mut s, card)
+        .Playlist | .Album | .Artist | .Podcast | .Page => open_card(mut s, card, mut cmds)
+        .Past => {
+            s.field.set(card.name)
+            find_rows(mut s, mut cmds)
+        }
+        .Label | .Fact => ()
+    }
+}
+
+priv fn set_theme(mut s: State, theme: Theme) {
+    s.theme = theme
+    send(mut s, "theme")
+}
+
+fn is_light(s: State) -> bool { s.theme is .Light || (s.theme is .System && s.system_light) }
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(s.gate is .In) {
+        match msg {
+            .SignIn => sign_in(mut s)
+            .Key(key, mods) => if !mods.cmd && !mods.shift && !mods.ctrl && !mods.opt && (key is .Enter | .Space || key is .Escape && s.gate is .Waiting | .Signing) { sign_in(mut s) }
+            _ => ()
+        }
+        return move cmds
+    }
+    if in_air(s) { return move cmds }
+    match move msg {
+        .SignIn => ()
+        .Point(i) => {
+            s.keys = false
+            s.reveal_row = .None
+            if i < listed(s).len() && selectable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }
+            return move cmds
+        }
+        .Away => {
+            s.keys = false
+            s.reveal_row = .None
+            if !s.acting { pick(mut s, .None, mut cmds) }
+            return move cmds
+        }
+        .Unpoint(i) => {
+            if !s.keys && s.sel == .Some(i) && !s.acting { pick(mut s, .None, mut cmds) }
+            return move cmds
+        }
+        .Rested(moves) => {
+            if moves != s.moves { return move cmds }
+            let .Some(i) = s.sel else { return move cmds }
+            if i >= listed(s).len() { return move cmds }
+            let card = listed(s)[i].clone()
+            if card.cover.starts_with("https://") { send(mut s, "look", card.cover) }
+            if !(card.kind is .Song) && !card.url.is_empty() { send(mut s, "warm", card.url) }
+            return move cmds
+        }
+        .Rest(moves) => {
+            if moves == s.moves && !(s.sel is .Some(_) && !s.open) { show(mut s, "", false) }
+            return move cmds
+        }
+        .Wake => return move cmds
+        .Press(i) => press(mut s, i, mut cmds)
+        .Start(i) => if i < listed(s).len() {
+            let card = listed(s)[i].clone()
+            if s.place is .Find && !s.open { remember(mut s, card.name) }
+            start(mut s, card)
+        }
+        .Actions(i) => {
+            let on = s.acting && s.sel == .Some(i)
+            if i < listed(s).len() && selectable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }
+            s.acting = !on
+            s.action = .None
+            s.actions.play()
+        }
+        .Act(i, what) => act(mut s, i, what)
+        .Key(key, mods) => {
+            s.keys = true
+            press_key(mut s, key, mods, mut cmds)
+        }
+        .Typed(text) => {
+            s.keys = true
+            type_text(mut s, text, mut cmds)
+        }
+        .Edit(change) => {
+            s.keys = true
+            if s.field.apply_change(change) is .Changed { find_rows(mut s, mut cmds) }
+            return move cmds
+        }
+        .Complete => complete(mut s, mut cmds)
+        .Ask(text) => {
+            if text == s.field.value && s.place is .Find { send(mut s, "find", text.trim()) }
+            return move cmds
+        }
+        .Find => if s.place is .Find && !s.open { back(mut s, mut cmds) } else { open_find(mut s, "", mut cmds) }
+        .OpenTab(tab) => if s.open && s.tab == tab { shut(mut s, mut cmds) } else { open_song(mut s, tab, mut cmds) }
+        .Song => if s.open { shut(mut s, mut cmds) } else {
+            let tab = s.tab
+            open_song(mut s, tab, mut cmds)
+        }
+        .Back => back(mut s, mut cmds)
+        .Account => if s.place is .Account && !s.open { back(mut s, mut cmds) } else { open_account(mut s) }
+        .Toggle => toggle(mut s)
+        .Step(forward) => step(mut s, forward)
+        .Shuffle => { s.live.shuffle = !s.live.shuffle ; send(mut s, "shuffle") }
+        .Repeat => send(mut s, "repeat")
+        .Volume(level) => {
+            s.loud.play()
+            s.live.volume = std.f64.clamp(level.to_f64(), 0.0, 100.0)
+            send(mut s, "volume", "${s.live.volume}")
+        }
+        .Pull(at, pull) => {
+            s.bend = .Some((std.f32.clamp(at, 0.004, 0.996), if s.calm { 0.0 } else { std.f32.clamp(pull, -22.0, 22.0) }))
+            return move cmds
+        }
+        .Release => if s.bend is .Some((at, pull)) {
+            s.bend = .None
+            seek(mut s, at.to_f64() * s.live.duration)
+            pluck(mut s, at, if std.f32.abs(pull) < 4.0 { 8.0 } else { pull })
+        }
+        .Line(i) => if i < s.live.lyrics.len() && s.live.lyrics[i].at >= 0 {
+            seek(mut s, s.live.lyrics[i].at.to_f64() / 1000.0 + 0.01)
+            pluck(mut s, spot(s), 9.0)
+        }
+        .Profile(aim) => if in_profile(s) { profile_press(mut s, aim) }
+        .Touch(e) => if in_profile(s) { profile_input(mut s, e) }
+    }
+    refresh_picture(mut s, s.forward)
+    move cmds
+}

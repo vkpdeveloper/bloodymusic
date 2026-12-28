@@ -1,0 +1,113 @@
+namespace earbleed
+
+/// How well a title fits what was typed: 0 not at all, 3 when it starts with it.
+fn fit(name: str, text: str) -> u64 {
+    let title = std.text.lower(name)
+    let typed = std.text.lower(text)
+    if title.starts_with(typed) { return 3 }
+    if title.contains(" $typed") { return 2 }
+    for word in typed.split(" ") { if !title.contains(word) { return 0 } }
+    1
+}
+
+/// Fills the list for the words typed so far. Titles the app already knows show at once, and the
+/// helper's answer joins them only when it is for these same words.
+fn find_rows(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let text = s.field.value.trim()
+    list_found(mut s, true)
+    if text.is_empty() { send(mut s, "find") } else if !music_url(text) {
+        cmds.after(std.time.millis(90), .Ask(s.field.value.clone()))
+    }
+    s.moves += 1
+    cmds.after(std.time.millis(120), .Rested(s.moves))
+}
+
+fn list_found(mut s: State, typed: bool) {
+    let text = s.field.value.trim()
+    let kept = if !typed && s.sel is .Some(i) && i > 0 && i < s.rows.len() { s.rows[i].url.clone() } else { "" }
+    let was = Set.new<str>()
+    for card in s.rows { let _ = was.insert(card.url.clone()) }
+    s.ghost = ""
+    s.acting = false
+    if text.is_empty() {
+        s.rows = [Card { name: name.clone(), kind: .Past } for name in s.past]
+        s.sel = .None
+        s.look = ""
+        return
+    }
+    if music_url(text) {
+        s.rows = [Card { name: "Open this link", kind: if watch_video_id(text).is_empty() { .Page } else { .Song }, url: text.clone() }]
+        s.sel = .Some(0)
+        return
+    }
+    let answered = s.live.query == text
+    let rows: Vec<Card> = []
+    let seen = Set.new<str>()
+    // The listener's own playlists and pages lead when their name starts with the words.
+    for card in s.names {
+        if rows.len() < 3 && !card.url.is_empty() && fit(card.name, text) == 3 && seen.insert(card.url.clone()) { rows.push(card.clone()) }
+    }
+    if answered {
+        for item in s.live.found { if seen.insert(item.url.clone()) { rows.push(live_card(item)) } }
+    }
+    if !answered || s.live.finding {
+        // Until the answer is complete, titles already on hand fill in, best fit first.
+        for want in [3u64, 2, 1] {
+            for card in s.known { if rows.len() < 12 && fit(card.name, text) == want && seen.insert(card.url.clone()) { rows.push(card.clone()) } }
+        }
+    } else {
+        for card in s.names { if !card.url.is_empty() && fit(card.name, text) > 0 && seen.insert(card.url.clone()) { rows.push(card.clone()) } }
+    }
+    let fresh = false
+    for i in 0..rows.len() {
+        rows[i].born = if was.contains(rows[i].url) { 0 } else { s.answer.n + 1 }
+        if rows[i].born > 0 { fresh = true }
+    }
+    if fresh { s.answer.play() }
+    s.rows = move rows
+    let whole = !s.rows.is_empty() && std.text.lower(s.rows[0].name) == std.text.lower(text)
+    for card in s.rows {
+        if whole { break }
+        if card.name.len > text.len && std.text.lower(card.name).starts_with(std.text.lower(text)) {
+            s.ghost = card.name.clone()
+            break
+        }
+    }
+    if s.ghost.is_empty() && !whole && answered { s.ghost = s.live.completion.clone() }
+    s.sel = if s.rows.is_empty() || !s.keys { .None } else { .Some(0) }
+    for i in 0..s.rows.len() { if !kept.is_empty() && s.rows[i].url == kept { s.sel = .Some(i) } }
+    if s.keys { s.reveal_row = s.sel }
+    s.look = if s.sel is .Some(i) { cover_of(s.rows[i]) } else { "" }
+}
+
+/// Titles seen on pages, in the queue and in earlier answers, newest first.
+fn learn(mut s: State, cards: Vec<Card>) {
+    let fresh = Set.new<str>()
+    let next: Vec<Card> = []
+    for card in cards {
+        if !card.url.is_empty() && next.len() < 600 && fresh.insert(card.url.clone()) { next.push(card.clone()) }
+    }
+    for card in s.known { if next.len() < 600 && fresh.insert(card.url.clone()) { next.push(card.clone()) } }
+    s.known = move next
+}
+
+fn remember(mut s: State, name: str) {
+    s.past.retain(|old: str| -> bool { old != name })
+    s.past.insert(0, name.clone()) catch { std.NotFound {} => s.past.push(name.clone()) }
+    if s.past.len() > 6 { s.past.truncate(6) }
+}
+
+/// The part of the best match that is not typed yet.
+fn untyped(s: State) -> str {
+    let text = s.field.value
+    if text.is_empty() || s.ghost.len <= text.len || !std.text.lower(s.ghost).starts_with(std.text.lower(text)) { return "" }
+    if !s.ghost.is_char_boundary(text.len) { return "" }
+    s.ghost[text.len..s.ghost.len].clone()
+}
+
+fn complete(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if untyped(s).is_empty() { return }
+    let whole = s.ghost.clone()
+    s.field.set(whole)
+    find_rows(mut s, mut cmds)
+}

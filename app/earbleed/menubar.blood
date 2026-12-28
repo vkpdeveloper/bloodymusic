@@ -1,0 +1,136 @@
+namespace earbleed
+
+// Only the rows AppKit displays cross this boundary. Playback and covers
+// already travel together in the Media snapshot.
+@derive(std.Json)
+struct MenuRow { title: str, artist: str, url: str, row: u64, list: bool }
+
+@derive(std.Json)
+struct MenuRows {
+    names: Vec<MenuRow> = []
+    queue: Vec<MenuRow> = []
+    current: u64 = 0
+    source: str = ""
+    video: str = ""
+    page: u64 = 0
+    offset: u64 = 0
+    more: bool = false
+    found: Vec<MenuRow> = []
+    error: str = ""
+}
+
+priv fn menu_row(card: Card) -> MenuRow {
+    MenuRow { title: card.name.clone(), artist: card.note.clone(), url: card.url.clone(), row: card.row, list: !(card.kind is .Song) }
+}
+
+fn menu_library(s: State) -> MenuRows {
+    if !(s.gate is .In) { return MenuRows {} }
+    MenuRows {
+        names: [menu_row(card) for card in s.names], queue: [menu_row(card) for card in s.queue],
+        current: s.live.playingRow, source: s.from.clone(), video: s.live.videoId.clone()
+    }
+}
+
+fn menu_answer(data: Live) -> MenuRows {
+    MenuRows {
+        page: data.page, offset: data.offset, more: data.more, error: data.error.clone(),
+        found: [menu_row(live_card(item)) for item in data.found]
+    }
+}
+
+fn poll_menu(sh: ui.Window, mut s: State, mut buffer: [u8]) needs { Desktop, ui.WindowHost } {
+    if !std.os.macos() { return }
+    while s.pending.len() < 32 {
+        let n = Desktop.menu_poll(mut buffer)
+        if n == 0 || n > buffer.len { break }
+        let command = std.json.decode_bytes<Command>(buffer[0..n]) catch { std.json.Bad { .. } => continue }
+        match command.action {
+            "menuOpen" => { let _ = sh.post_event(ui.EV_REOPEN, 0, 0, 0) }
+            "menuQuit" => { let _ = sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0) }
+            _ => if s.gate is .In { s.pending.push(move command) }
+        }
+    }
+}
+
+// The position and error the main window shows, also while its line is being dragged.
+fn menu_status(s: State) needs { Desktop } {
+    if !std.os.macos() { return }
+    let flags = (if is_light(s) { 1u64 } else { 0 }) + (if s.gate is .In { 2u64 } else { 0 })
+    let at = if s.bend is .Some((k, _)) { k.to_f64() * s.live.duration } else { s.live.position }
+    Desktop.menu_status(flags, (std.f64.max(0.0, at) * 1000.0).to_u64(), std.bytes.of_str(s.error))
+}
+
+test "menu answers and commands leave the window's search, selection and scroll alone" {
+    let s = pretend()
+    type_text(mut s, "nova", mut ui.Cmds.new<Msg>())
+    s.sel = .Some(1)
+    s.scrolled = 82.0
+    let page = s.page_target
+    let url = s.page_url.clone()
+    let before = menu_library(s)
+    assert before.names[2].title == "Liked songs" && before.names[3].title == "History"
+    let data = parse_live(r#"{"session":"menu","page":17,"found":[{"title":"Moon","url":"https://music.youtube.com/watch?v=aaaaaaaaaaa","row":45}]}"#) ?? Live {}
+    let answer = menu_answer(data)
+    assert answer.page == 17 && answer.found[0].row == 45 && !answer.found[0].list
+    send(mut s, "open", answer.found[0].url, answer.found[0].row)
+    assert s.place is .Find && s.field.value == "nova" && s.page_target == page && s.page_url == url
+    assert s.scrolled == 82.0 && s.sel == .Some(1)
+    apply_live(mut s, Live { session: "expired" })
+    assert menu_library(s).names.is_empty() && menu_library(s).queue.is_empty()
+    enter(mut s, .Waiting)
+    apply_live(mut s, Live { account: "Mira Sol", settled: true })
+    assert menu_library(s).names.len() == 5 && menu_library(s).current == 0
+}
+
+// The usual poll_inputs_with ends the loop on both kinds of quit. macOS
+// distinguishes a window close from an application quit in the event flags.
+fn poll_window(mut sh: ui.Window, wait: u64, mut events: [ui.engine.HostEvent], mut scene: ui.Scene<Msg>, mut s: State, mut closed: bool) -> bool needs { ui.WindowHost } {
+    if !std.os.macos() { return sh.poll_inputs_with(wait, mut events, mut scene, mut s, ui.OutlineText {}, draw, on) }
+    let n = if closed { sh.poll(wait, mut events) } else { sh.poll_window(wait, mut events, mut scene, ui.OutlineText {}) }
+    for i in 0..n {
+        let e = events[i]
+        if e.kind == ui.engine.EV_QUIT {
+            if e.mods & ui.QUIT_APP != 0 { return false }
+            closed = true
+            sh.set_visible(false)
+        } else if e.kind == ui.EV_REOPEN {
+            closed = false
+            sh.set_visible(true)
+            scene.invalidate()
+        } else if !closed && !sh.route_event_with(e, mut scene, mut s, draw, on) { return false }
+    }
+    !scene.quit
+}
+
+test "closing the Mac window keeps the same list and player until application quit" {
+    if !std.os.macos() { return }
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(360.0, 480.0, "Test", .Dark, .Headless { scale: .Scale1x })
+        assert sh.is_open()
+        defer sh.close()
+        let scene = ui.Scene.open<Msg>(256, 360.0, 480.0)
+        defer scene.close()
+        let events: [ui.engine.HostEvent; 8] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 8]
+        let closed = false
+        let s = pretend()
+        s.live.playing = true
+        s.sel = .Some(2)
+        s.scrolled = 44.0
+        let handle = sh.host_handle()
+        for flags in [0u32, 1] {
+            assert sh.post_event(ui.engine.EV_QUIT, 0, 0, 0)
+            assert poll_window(mut sh, 0, mut events, mut scene, mut s, mut closed) && closed && s.live.playing
+            let song = s.live.videoId.clone()
+            media_command(mut s, 4, 0)
+            respond(mut s)
+            assert s.live.videoId != song && s.live.playing
+            assert sh.post_event(ui.EV_REOPEN, flags, 0, 0)
+            assert poll_window(mut sh, 0, mut events, mut scene, mut s, mut closed) && !closed
+            assert sh.host_handle() == handle && s.sel == .Some(2) && s.scrolled == 44.0
+        }
+        assert sh.post_event(ui.engine.EV_QUIT, 0, 0, 0)
+        assert poll_window(mut sh, 0, mut events, mut scene, mut s, mut closed) && closed
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert !poll_window(mut sh, 0, mut events, mut scene, mut s, mut closed)
+    }
+}

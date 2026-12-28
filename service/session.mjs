@@ -401,7 +401,7 @@ const security = (args, input = "") => new Promise((resolve, reject) => {
 });
 
 /** The key that encrypts the saved session, in the login Keychain. */
-export function loginKeychain(service = "Bloody Music") {
+export function loginKeychain(service = "Earbleed") {
   const item = ["-s", service, "-a", "session"];
   async function read() {
     const key = Buffer.from(await security(["find-generic-password", ...item, "-w"]), "hex");

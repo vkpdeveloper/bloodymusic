@@ -2,7 +2,7 @@ The sample library and cover artwork are adapted from work by Awesamarth. See li
 
 The bundled Google Sans faces are static instances of the variable font from
 google/fonts (blob a5e76cc713206f1cfe9a7fc31cc1b6f035034d81), renamed. See
-app/bloodymusic/fonts/GoogleSans-OFL.txt for the SIL Open Font License 1.1.
+app/earbleed/fonts/GoogleSans-OFL.txt for the SIL Open Font License 1.1.
 
 The desktop app uses Blood 0.0.25. See licenses/Blood-MIT.txt,
 licenses/Blood-THIRD-PARTY-NOTICES.md and licenses/Blood-UNICODE-LICENSE.txt.
@@ -17,4 +17,4 @@ licenses/YouTube-Music-GPUI-MIT.txt for the copyright and MIT license.
 Packaged builds include the Node.js runtime. Its license and third-party
 notices are included in service/LICENSE alongside the runtime.
 
-Bloody Music is an independent client and is not affiliated with Google or YouTube.
+Earbleed is an independent client and is not affiliated with Google or YouTube.

@@ -1,0 +1,403 @@
+namespace earbleed
+
+/// The red drop beside the playing row. It runs down the list to the next one.
+struct Drop {
+    list: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    from: std.cell.Cell<f32> = std.cell.Cell.new(-1.0f32)
+    to: std.cell.Cell<f32> = std.cell.Cell.new(-1.0f32)
+    start: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+}
+
+priv fn ease(k: f32) -> f32 {
+    let t = unit(k)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn drop(mut v: ui.View<Msg>, s: State, p: Ink, d: Drop, list: u64, x: f32, y: Option<f32>) {
+    let now = v.now_ns
+    let to = y ?? -1.0
+    if d.list.get() != list {
+        d.list.set(list)
+        d.from.set(to)
+        d.to.set(to)
+        d.start.set(0)
+    } else if d.to.get() != to {
+        d.from.set(d.to.get())
+        d.to.set(to)
+        d.start.set(now)
+    }
+    if to < 0.0 { return }
+    let t: f32 = if s.calm || d.start.get() == 0 { 100_000.0 } else { ((now - std.num.min(now, d.start.get())).to_f64() / 1_000_000.0).to_f32() }
+    let from = d.from.get()
+    let top = to
+    let tall: f32 = 6.0
+    let size: f32 = 6.0
+    if from < 0.0 {
+        if t < 620.0 { s.moving.set(true) }
+        size = 6.0 * spring_back(t, 620.0)
+        tall = size
+        top += 3.0 - size / 2.0
+    } else {
+        let length = std.f32.clamp(300.0 + std.f32.abs(to - from) * 0.7, 380.0, 640.0)
+        if t < length {
+            s.moving.set(true)
+            // The front leaves first and the end catches up, like a drop on glass.
+            let front = mix(from, to, ease(t / length * 1.7))
+            let end = mix(from, to, ease((t / length - 0.3) * 1.43))
+            top = std.f32.min(front, end)
+            tall = std.f32.abs(front - end) + 6.0
+        }
+    }
+    at(mut v, "drop", x + 3.0 - size / 2.0, top, size, tall, ui.Style { bg: .Some(p.red), radius: size / 2.0 }) { _v => }
+}
+
+fn row_height(s: State) -> f32 {
+    let f = s.view.get()
+    if s.place is .Home && !s.open { f.name_h } else { f.row_h }
+}
+
+/// Where the first row is in the window.
+fn list_top(s: State) -> f32 {
+    let f = s.view.get()
+    if s.open { return if f.phone { 102.0 + f.big } else { 112.0 } }
+    if s.place is .Home { return home_top(f) }
+    if s.place is .Find { f.find_y } else { f.list_y }
+}
+
+priv fn pointer_moved(s: State, e: ui.InputEvent) -> bool {
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    if std.f32.abs(s.mouse_x.get() - x) < 0.01 && std.f32.abs(s.mouse_y.get() - y) < 0.01 { return false }
+    s.mouse_x.set(x)
+    s.mouse_y.set(y)
+    true
+}
+
+/// Follows the pointer only when it really moves, so a list scrolling under it changes nothing.
+priv fn follow(s: State, e: ui.InputEvent, i: u64, selected: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => {
+            if !pointer_moved(s, e) && s.keys { return .Pass }
+            if selected && !s.keys { .Pass } else { .Send(.Point(i)) }
+        }
+        .Leave => if selected && !s.keys { .Send(.Unpoint(i)) } else { .Pass }
+        .Down { button, .. } => if button is .Right { .Send(.Actions(i)) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Rows come up one after another. Returns how far below its place this one still is, and its opacity.
+priv fn rising(s: State, now: u64, cue: Cue, n: u64, travel: f32, wait: f32, gap: f32, ms: f32) -> (f32, f32) {
+    if n >= 18 { return (0.0, 1.0) }
+    let k = settle(cue.ms(s, now, wait + 18.0 * gap + ms) - wait - n.to_f32() * gap, ms)
+    (travel * (1.0 - k), k)
+}
+
+/// A row depends only on its own selection. Both columns stay readable at rest.
+priv fn row_ink(p: Ink, selected: bool) -> Ink {
+    if selected { return Ink { dim: shade(0xc9cfd6, 0x303844, p.light), ..p } }
+    Ink { text: shade(0xafb4bd, 0x414b58, p.light), ..p }
+}
+
+/// Home: every playlist by name, in large type.
+fn names(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let shown = v.spring("names", if s.place is .Home && !s.open { 1.0 } else { 0.0 }, SOFT)
+    let fade = v.spring("names seen", if s.place is .Home && !s.open { 1.0 } else { 0.0 }, TOUCH)
+    if shown < 0.01 { return }
+    let live = s.place is .Home && !s.open
+    let under_song = s.open && s.place is .Home
+    let list = s.names
+    let now = v.now_ns
+    at(mut v, "names", 0.0, 0.0, f.col, f.h - FOOT, ui.Style { clip_children: true }) { v =>
+        v.scroll("rows", ui.Box { h: .Fill }) { v =>
+            v.stack("all", ui.Box { h: px(home_top(f) + list.len().to_f32() * f.name_h + 28.0) }) { v =>
+                let on: Option<f32> = .None
+                let turned = list.len()
+                for i in 0..list.len() { if !s.turned.is_empty() && list[i].url == s.turned { turned = i } }
+                for i in 0..list.len() {
+                    let card = list[i]
+                    let y = home_top(f) + i.to_f32() * f.name_h
+                    if playing(s, card) { on = .Some(y + f.name_h / 2.0 - 3.0) }
+                    let gone = 1.0 - shown
+                    // The name that was opened is now the heading. The others part around it.
+                    let part: f32 = if i < turned && turned < list.len() { -46.0 } else { 46.0 }
+                    let shift = if under_song { 0.0 } else { part * gone }
+                    let seen = fade
+                    if i == turned {
+                        if !live && !s.open { continue }
+                        if live {
+                            let back = 1.0 - settle(s.returned.ms(s, now, 540.0), 540.0)
+                            shift = (f.head_y + (HEAD_H - f.name_h) / 2.0 - y + s.scrolled) * back
+                            seen = 1.0
+                        }
+                    }
+                    let (low, risen, dx) = if live && s.arrival.active && i < s.arrival.names {
+                        entering_name(s.arrival, f, i, y)
+                    } else {
+                        let (offset, opacity) = if live && i >= s.opened_at { rising(s, now, s.opened, i - s.opened_at, 26.0, 60.0, 20.0, 540.0) } else { (0.0f32, 1.0f32) }
+                        (offset, opacity, 0.0f32)
+                    }
+                    let selected = live && s.sel == .Some(i)
+                    v.stack_at("n", i, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: std.f32.max(0.0, y + shift + low) } }) { v =>
+                        name(mut v, s, f, p, i, card, selected, seen * risen, if under_song { 30.0 * gone } else { -dx })
+                    }
+                }
+                if live { drop(mut v, s, p, s.drops[0], 1, f.g / 2.0 - 3.0, if s.arrival.active && s.arrival.music < 620.0 { .None } else { on }) }
+            }
+        }
+    }
+}
+
+priv fn home_top(f: Frame) -> f32 { if f.phone { 64.0 } else { 36.0 } }
+
+priv fn name(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, i: u64, card: Card, selected: bool, seen: f32, left: f32) {
+    let open = s.place is .Home && !s.open
+    let plays = !card.url.is_empty()
+    let on = v.spring("on", if selected { 1.0 } else { 0.0 }, QUICK)
+    let slide = if plays { on * f.name_h * 0.69 } else { 0.0 }
+    v.stack("row", ui.Box { h: px(f.name_h), style: v.style(ui.Style { opacity: clear(p, seen) }) }) { v =>
+        if open {
+            v.on_click(.Press(i))
+            v.describe(if selected { ui.SELECTED } else { 0 }, card.name)
+        }
+        let x = std.f32.max(0.0, f.g - left)
+        let w = f.col - f.g - slide
+        at(mut v, "t", x + slide, 0.0, w, f.name_h, ui.Style {}) { v =>
+            music_words(mut v, s, "w", card.name, w, f.name_h, type_of(f.name, face_for(card.name, TITLE), row_ink(p, selected).text))
+        }
+        if plays && on > 0.01 {
+            let size = f.name * 0.6 * mix(0.6, 1.0, on)
+            at(mut v, "pp", 0.0, 0.0, f.g + f.name_h * 0.69, f.name_h, ui.Style { opacity: clear(p, on) }) { v =>
+                if open {
+                    v.on_click(.Start(i))
+                    v.describe(0, if playing(s, card) && s.live.playing { "Pause" } else { "Play ${card.name}" })
+                }
+                let k = v.spring("k", if playing(s, card) && s.live.playing { 1.0 } else { 0.0 }, SOFT)
+                at(mut v, "i", x + 12.0 * on - 12.0, (f.name_h - size) / 2.0, size, size, ui.Style {}) { v => play_mark(mut v, "m", size, k, p.text) }
+            }
+        }
+    }
+    if open { v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> { follow(s, e, i, selected) }) }
+}
+
+/// Songs, search results and keys: one row each, words only.
+fn list(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let live = !(s.place is .Home) && !s.open
+    let shown = v.spring("list", if live { 1.0 } else { 0.0 }, QUICK)
+    if shown < 0.01 { return }
+    let top = list_top(s)
+    let below = if s.place is .Home { 26.0 * (1.0 - shown) } else { 0.0 }
+    let left = if s.open { 30.0 * (1.0 - shown) } else { 0.0 }
+    at(mut v, "list", 0.0, top + below, f.col, f.h - FOOT - top, ui.Style { opacity: clear(p, shown), group_opacity: true, clip_children: true }) { v =>
+        rows(mut v, s, f, p, "rows${s.visit}", s.rows, live, f.col, left, s.visit, s.drops[1])
+        if s.rows.is_empty() && live { nothing(mut v, s, f, p) }
+    }
+}
+
+/// What a list says before its songs arrive, or when there are none.
+priv fn nothing(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let waiting = if s.place is .List { s.live.loading } else { s.live.finding || s.live.query != s.field.value.trim() }
+    if s.place is .Find {
+        if !waiting && !s.field.value.trim().is_empty() {
+            at(mut v, "none", f.g, 0.0, f.col - f.g, f.row_h, ui.Style {}) { v => words(mut v, "w", "Nothing found", f.col - f.g, f.row_h, type_of(17.0, REGULAR, p.dim)) }
+        }
+        return
+    }
+    if !(s.place is .List) { return }
+    if !waiting {
+        let text = if s.error.is_empty() { "Nothing here" } else { s.error }
+        at(mut v, "none", f.g, 0.0, f.col - f.g, f.row_h, ui.Style {}) { v => words(mut v, "w", text, f.col - f.g, f.row_h, type_of(17.0, REGULAR, p.dim)) }
+        return
+    }
+    quiet_lines(mut v, s, f, p, s.turn, f.col)
+}
+
+/// Thin still lines where the words will be. A page that opens at once never shows them.
+fn quiet_lines(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, since: Cue, right: f32) {
+    let now = v.now_ns
+    for i in 0u64..6 {
+        let k = settle(since.ms(s, now, 1000.0) - 260.0 - i.to_f32() * 40.0, 500.0)
+        let w = (right - f.g) * [0.42f32, 0.3, 0.5, 0.36, 0.26, 0.44][i]
+        v.stack_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: f.g, top: (i.to_f32() + 0.5) * f.row_h } }) { v =>
+            v.rect("line", ui.Box { w: px(w * k), h: px(2.0), style: v.style(ui.Style { bg: .Some(p.rest), opacity: clear(p, k) }) })
+        }
+    }
+}
+
+/// Only rows near the ones on screen are drawn, so a long playlist scrolls as well as a short one.
+fn rows(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, key: str, list: Vec<Card>, live: bool, w: f32, left: f32, id: u64, d: Drop) {
+    let h = f.row_h
+    let find = s.place is .Find && !s.open
+    let on: Option<f32> = .None
+    for i in 0..list.len() { if on is .None && playing(s, list[i]) { on = .Some((i.to_f32() + 0.5) * h - 3.0) } }
+    let many = (f.h / h).to_u64() + 16
+    let first = if live && s.first > 8 { s.first - 8 } else { 0 }
+    let now = v.now_ns
+    v.scroll(key, ui.Box { h: .Fill }) { v =>
+        v.stack("all", ui.Box { h: px(list.len().to_f32() * h + 28.0) }) { v =>
+            for i in first..std.num.min(list.len(), first + many) {
+                let card = list[i]
+                let y = i.to_f32() * h
+                let (low, risen) = if find && s.answer.n > 0 {
+                    // A row that stays slides to its new place. A new one comes up into it.
+                    y = v.spring("y${card.url}${card.name}", y, QUICK)
+                    if card.born == s.answer.n { rising(s, now, s.answer, i, 14.0, 0.0, 12.0, 300.0) } else { (0.0f32, 1.0f32) }
+                } else { rising(s, now, s.rise, i - first, 26.0, 60.0, 20.0, 540.0) }
+                let selected = live && s.sel == .Some(i)
+                let pad = ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: y + low } }
+                if find { v.stack("r${card.url}${card.name}", pad) { v => row(mut v, s, f, p, i, card, selected, live, risen, w, left) } }
+                else { v.stack_at("r", i, pad) { v => row(mut v, s, f, p, i, card, selected, live, risen, w, left) } }
+            }
+            drop(mut v, s, p, d, id, f.g / 2.0 - 3.0, on)
+        }
+    }
+}
+
+priv fn row(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, i: u64, card: Card, selected: bool, live: bool, seen: f32, w: f32, left: f32) {
+    let on = v.spring("on", if selected { 1.0 } else { 0.0 }, QUICK)
+    let tone = row_ink(p, selected)
+    let press = live && selectable(card)
+    v.stack("row", ui.Box { h: px(f.row_h), style: v.style(ui.Style { opacity: clear(p, seen) }) }) { v =>
+        if press && !(card.kind is .Fact) {
+            v.on_click(.Press(i))
+            v.describe(if selected { ui.SELECTED } else { 0 }, if card.kind is .Song { "${card.name}, ${card.note}" } else { card.name })
+        }
+        let x = std.f32.max(0.0, f.g - left)
+        match card.kind {
+            .Label => {
+                at(mut v, "l", x, 8.0, w - x, f.row_h - 8.0, ui.Style {}) { v => music_words(mut v, s, "w", card.name, w - x, f.row_h - 8.0, type_of(14.0, face_for(card.name, REGULAR), p.dim)) }
+                v.describe_heading()
+            }
+            .Fact => fact(mut v, s, f, tone, card, w, x)
+            _ => entry(mut v, s, f, tone, i, card, selected, on, live, w, x)
+        }
+    }
+    if press { v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> { follow(s, e, i, selected) }) }
+}
+
+/// Two columns of plain words, for the keys and the account.
+priv fn fact(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, card: Card, w: f32, x: f32) {
+    let half = (w - x) * 0.55
+    at(mut v, "a", x, 0.0, half - 16.0, f.row_h, ui.Style {}) { v => music_words(mut v, s, "w", card.name, half - 16.0, f.row_h, type_of(17.0, REGULAR, if card.kind is .Fact && card.note.is_empty() { p.dim } else { p.text })) }
+    if !card.note.is_empty() {
+        at(mut v, "n", x + half, 0.0, w - x - half, f.row_h, ui.Style {}) { v => music_words(mut v, s, "w", card.note, w - x - half, f.row_h, type_of(17.0, REGULAR, p.dim)) }
+    }
+}
+
+/// A title with the typed letters bright and the rest grey.
+priv fn title(mut v: ui.View<Msg>, s: State, p: Ink, card: Card, w: f32, h: f32, find: bool) {
+    let face = face_for(card.name, MEDIUM)
+    let text = std.text.lower(s.field.value.trim())
+    if find && !text.is_empty() && !(card.kind is .Past) {
+        let name = std.text.lower(card.name)
+        let from = name.find(text) catch { std.NotFound {} => name.len }
+        let to = from + text.len
+        let bytes = std.bytes.of_str(card.name)
+        if to <= card.name.len && name.len == card.name.len && ui.snap_utf8_cluster(bytes, 0, card.name.len, from) == from &&
+            ui.snap_utf8_cluster(bytes, 0, card.name.len, to) == to {
+            let parts = [card.name[0..from].clone(), card.name[from..to].clone(), card.name[to..card.name.len].clone()]
+            let x: f32 = 0.0
+            // A match near the cut is left plain, so the title still ends in an ellipsis.
+            let font = ui.Font.sized(17.0, face)
+            let fits = v.measure_text(name[0..to], font) < w - 40.0 || v.measure_text(name, font) <= w
+            let bright = shade(0xffffff, 0x090d13, p.light)
+            let rest = if p.text == bright { p.dim } else { p.text }
+            for i in 0u64..3 {
+                if !fits { break }
+                if parts[i].is_empty() || x >= w { continue }
+                let style = type_of(17.0, face, if i == 1 { bright } else { rest })
+                let wide = std.f32.min(v.measure_text(parts[i], style.font) + if i == 2 { 2.0 } else { 0.0 }, w - x)
+                v.stack_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0 } }) { v => music_words(mut v, s, "w", parts[i], if i == 2 { wide } else { std.f32.min(wide + 1.0, w - x) }, h, style) }
+                x += wide
+            }
+            if fits { return }
+        }
+    }
+    music_words(mut v, s, "w", card.name, w, h, type_of(17.0, face, p.text))
+}
+
+/// A song, artist, album or playlist, with its actions sliding in over the second column.
+priv fn entry(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, i: u64, card: Card, selected: bool, on: f32, live: bool, w: f32, x: f32) {
+    let find = s.place is .Find && !s.open
+    let acting = selected && s.acting
+    let act = v.spring("act", if acting { 1.0 } else { 0.0 }, QUICK)
+    let actions = if act > 0.01 { row_actions(s, card) } else { [] }
+    let playable = !card.url.is_empty()
+    let is_now = playing(s, card) && s.live.playing
+    if f.phone {
+        let wide = w - x - 36.0
+        at(mut v, "t", std.f32.max(0.0, x - 14.0 * act), 5.0, wide, 24.0, ui.Style { opacity: clear(p, 1.0 - act) }) { v => title(mut v, s, p, card, wide, 24.0, find) }
+        if !card.note.is_empty() {
+            at(mut v, "a", std.f32.max(0.0, x - 14.0 * act), 28.0, wide, 20.0, ui.Style { opacity: clear(p, 1.0 - act) }) { v => music_words(mut v, s, "w", card.note, wide, 20.0, type_of(14.0, face_for(card.note, REGULAR), p.dim)) }
+        }
+    } else {
+        // Title and artist share the width 3 to 2. The time and the dots have places of their own.
+        let gap: f32 = if f.narrow { 12.0 } else { 16.0 }
+        let free = w - x - 28.0 - gap * 2.0 - if f.narrow { 0.0 } else { 44.0 + gap }
+        let slide = if playable { 28.0 * on } else { 0.0 }
+        let name_w = free * 0.6 - 28.0
+        let note_x = x + free * 0.6 + gap
+        if act > 0.01 {
+            let taken: f32 = 0.0
+            for (_, word) in actions { taken += v.measure_text(word, ui.Font.sized(15.0, REGULAR)) + 22.0 }
+            name_w = mix(name_w, std.f32.min(name_w, w - 44.0 - taken - x - 28.0), act)
+        }
+        at(mut v, "t", x + slide, 0.0, name_w, f.row_h, ui.Style {}) { v => title(mut v, s, p, card, name_w, f.row_h, find) }
+        if act < 0.99 && !card.note.is_empty() {
+            at(mut v, "a", note_x - 14.0 * act, 0.0, free * 0.4, f.row_h, ui.Style { opacity: clear(p, 1.0 - act) }) { v => music_words(mut v, s, "w", card.note, free * 0.4, f.row_h, type_of(16.0, face_for(card.note, REGULAR), p.dim)) }
+        }
+        if act < 0.99 && !f.narrow && !card.time.is_empty() {
+            let style = ui.Style { color: .Some(p.dim), font: ui.Font.aligned(14.0, REGULAR, .Right) }
+            at(mut v, "d", w - 28.0 - gap - 60.0 - 14.0 * act, 0.0, 60.0, f.row_h, ui.Style { opacity: clear(p, 1.0 - act) }) { v => words(mut v, "w", card.time, 60.0, f.row_h, style) }
+        }
+        if playable && on > 0.01 {
+            let size = 16.0 * mix(0.6, 1.0, on)
+            at(mut v, "pp", 0.0, 0.0, x + 24.0, f.row_h, ui.Style { opacity: clear(p, on) }) { v =>
+                if live {
+                    v.on_click(.Start(i))
+                    v.describe(0, if is_now { "Pause" } else { "Play ${card.name}" })
+                }
+                let k = v.spring("k", if is_now { 1.0 } else { 0.0 }, SOFT)
+                at(mut v, "i", std.f32.max(0.0, x + 12.0 * on - 12.0), (f.row_h - size) / 2.0, size, size, ui.Style {}) { v => play_mark(mut v, "m", size, k, p.text) }
+            }
+        }
+    }
+    if playable && (f.phone || on > 0.01) {
+        at(mut v, "more", w - 28.0, 0.0, 28.0, f.row_h, ui.Style { opacity: clear(p, if f.phone { 1.0 } else { on }) }) { v =>
+            let lit = v.hovered() == v.scope_id()
+            if live {
+                v.on_click(.Actions(i))
+                v.describe(0, "More for ${card.name}")
+            }
+            at(mut v, "i", 5.0, (f.row_h - 18.0) / 2.0, 18.0, 18.0, ui.Style {}) { v => dots_mark(mut v, "m", 18.0, if lit || acting { p.text } else { p.dim }) }
+        }
+    }
+    if act > 0.01 { action_words(mut v, s, f, p, i, actions, act, live && acting, w, x) }
+}
+
+priv fn action_words(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, i: u64, actions: Vec<(Act, str)>, act: f32, live: bool, w: f32, x: f32) {
+    let gap: f32 = if f.phone { 18.0 } else { 22.0 }
+    let size: f32 = if f.phone { 14.0 } else { 15.0 }
+    let font = ui.Font.sized(size, REGULAR)
+    let total: f32 = -gap
+    for (_, word) in actions { total += v.measure_text(word, font) + 2.0 + gap }
+    let left = if f.phone { x } else { w - 44.0 - total }
+    let t = s.actions.ms(s, v.now_ns, 560.0)
+    for n in 0..actions.len() {
+        let (what, word) = actions[n]
+        let wide = v.measure_text(word, font) + 2.0
+        // They arrive from the right, the nearest first.
+        let k = settle(t - (actions.len() - 1 - n).to_f32() * 35.0, 400.0)
+        v.stack_ix(n, ui.Box { h: .Fill, pad: ui.Insets { left: std.f32.max(0.0, left + 26.0 * (1.0 - k)), top: 0.0 } }) { v =>
+            v.stack("b", ui.Box { w: px(wide), h: px(f.row_h), style: v.style(ui.Style { opacity: clear(p, std.f32.min(act, k)) }) }) { v =>
+                let hot = s.action == .Some(n) || v.is_hovered(v.scope_id())
+                if live {
+                    v.on_click(.Act(i, what))
+                    v.describe(if what is .Like && word == "Liked" { ui.SELECTED } else { 0 }, word)
+                }
+                let pop = if what is .Like { spring_back(s.bump.ms(s, v.now_ns, 620.0), 620.0) } else { 1.0 }
+                words(mut v, "w", word, wide, f.row_h, ui.Style { scale: mix(0.8, 1.0, pop), ..type_of(size, REGULAR, if hot { p.red } else { p.text }) })
+            }
+        }
+        left += wide + gap
+    }
+}

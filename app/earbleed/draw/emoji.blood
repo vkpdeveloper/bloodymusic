@@ -1,0 +1,89 @@
+namespace earbleed
+
+@derive(Copy, Eq)
+struct Glyph { bytes: [u8; 56] = [0; 56], len: u64 = 0 }
+
+struct Emoji {
+    glyph: Glyph
+    image: ui.ImageId
+    frame: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+}
+
+// Request only visible emoji. Until the bitmap arrives, reserve its space.
+priv fn emoji_image(s: State, bytes: [u8]) -> ui.ImageId {
+    if bytes.len > 56 { return ui.ImageId.none() }
+    let glyph = Glyph { len: bytes.len }
+    for i in 0..bytes.len { glyph.bytes[i] = bytes[i] }
+    for i in 0..s.emoji.len() {
+        if s.emoji[i].glyph == glyph {
+            s.emoji[i].frame.set(s.frame.get())
+            return s.emoji[i].image
+        }
+    }
+    s.wanted_emoji.set(glyph)
+    ui.ImageId.none()
+}
+
+fn load_emoji(mut sh: ui.Window, mut s: State) -> bool needs { Desktop, ui.WindowHost } {
+    let glyph = s.wanted_emoji.get()
+    if glyph.len == 0 { return false }
+    s.wanted_emoji.set(Glyph {})
+    // Leave the cover cache and the sign-in picture their own texture slots.
+    if s.emoji.len() >= 64 {
+        for i in 0..s.emoji.len() {
+            if s.emoji[i].frame.get() == s.frame.get() { continue }
+            let old = s.emoji.remove(i) ?? return false
+            if !old.image.is_none() { sh.release_image(old.image) }
+            break
+        }
+        if s.emoji.len() >= 64 { return false }
+    }
+    let pixels = Vec.zeroed_u8(256 * 256 * 4)
+    let size = Desktop.emoji(glyph.bytes[0..glyph.len], mut pixels)
+    let id = if size == 0 { ui.ImageId.none() } else { sh.upload_image(pixels, size >> 32, size & 0xffffffff) }
+    s.emoji.push(Emoji { glyph, image: id })
+    true
+}
+
+/// Keep each surrounding span intact for shaping. Only Linux needs a separate
+/// image for emoji, since its one outline fallback is DejaVu Sans.
+fn music_words(mut v: ui.View<Msg>, s: State, key: str, text: str, w: f32, h: f32, style: ui.Style) {
+    let mixed = false
+    if std.os.linux() {
+        for c in text.chars() { if c >= 0x1f000 && c <= 0x1faff { mixed = true ; break } }
+    }
+    if !mixed {
+        words(mut v, key, text, w, h, style)
+        return
+    }
+    let bytes = std.bytes.of_str(text)
+    let size = style.font.size_pt
+    v.stack(key, ui.Box { w: px(w), h: px(h) }) { v =>
+        let x: f32 = 0.0
+        let start: u64 = 0
+        let i: u64 = 0
+        while i <= text.len && x < w {
+            let (ch, _) = ui.utf8_scalar(bytes, i, text.len)
+            let end = ui.next_utf8_cluster(bytes, i, text.len)
+            if i < text.len && (ch < 0x1f000 || ch > 0x1faff) { i = end ; continue }
+            if i > start {
+                let span = text[start..i]
+                let wide = v.measure_text(span, style.font)
+                v.stack_at("text", i, ui.Box { h: .Fill, pad: ui.Insets { left: x } }) { v =>
+                    words(mut v, "span", span, w - x, h, style)
+                }
+                x += wide
+            }
+            if i == text.len || x + size > w { break }
+            let image = emoji_image(s, bytes[i..end])
+            if !image.is_none() {
+                v.stack_at("emoji", i, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: std.f32.max(0.0, (h - size) / 2.0) } }) { v =>
+                    v.image("glyph", ui.Size { w: size, h: size }, image)
+                }
+            }
+            x += size
+            start = end
+            i = end
+        }
+    }
+}

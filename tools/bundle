@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the checkout after building out/bloodymusic for the target OS.
+# Run from the checkout after building out/earbleed for the target OS.
 set -euo pipefail
 case "$(uname -s)" in
     Linux) platform=linux-x64 ;;
@@ -10,25 +10,27 @@ esac
 
 root=$(mktemp -d "$PWD/out/bundle.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
-name="Bloody Music"
+name="Earbleed"
 folder="$root/$name"
 assets=$folder
 mkdir -p "$folder"
 case "$platform" in
     linux-x64)
-        cp out/bloodymusic "$HOME/.local/share/bloodymusic/lib/libwgpu_native.so" tools/icon/bloody-music.png "$folder/"
-        cp tools/launch-linux "$folder/Bloody Music"
+        mkdir "$folder/bin"
+        cp out/earbleed "$HOME/.local/share/earbleed/lib/libwgpu_native.so" "$folder/bin/"
+        cp tools/icon/earbleed.png "$folder/"
+        cp tools/launch-linux "$folder/earbleed"
         ;;
     windows-x64)
-        cp out/bloodymusic.exe "$folder/Bloody Music.exe"
-        powershell -NoProfile -ExecutionPolicy Bypass -File tools/set-icon.ps1 "$(cygpath -w "$folder/Bloody Music.exe")"
+        cp out/earbleed.exe "$folder/Earbleed.exe"
+        powershell -NoProfile -ExecutionPolicy Bypass -File tools/set-icon.ps1 "$(cygpath -w "$folder/Earbleed.exe")"
         ;;
     macos-universal)
-        app="$folder/Bloody Music.app"
+        app="$folder/Earbleed.app"
         assets="$app/Contents/Resources"
         mkdir -p "$app/Contents/MacOS" "$assets"
-        bin="$app/Contents/MacOS/BloodyMusic"
-        lipo -create out/bloodymusic out/bloodymusic-intel -output "$bin"
+        bin="$app/Contents/MacOS/Earbleed"
+        lipo -create out/earbleed out/earbleed-intel -output "$bin"
         lipo "$bin" -verify_arch arm64
         lipo "$bin" -verify_arch x86_64
         cp tools/Info.plist "$app/Contents/"
@@ -36,8 +38,8 @@ case "$platform" in
         ;;
 esac
 
-mkdir -p "$assets/app/bloodymusic" "$assets/service"
-cp -R app/bloodymusic/fonts "$assets/app/bloodymusic/"
+mkdir -p "$assets/app/earbleed" "$assets/service"
+cp -R app/earbleed/fonts "$assets/app/earbleed/"
 tools/setup-node "$assets/service"
 for file in service/*.mjs; do
     [[ $file == *.test.mjs ]] || cp "$file" "$assets/service/"
@@ -48,7 +50,7 @@ if [[ $platform == macos-universal ]]; then
     codesign --verify --strict "$app"
 fi
 mkdir -p out/packages
-destination="$PWD/out/packages/bloodymusic-$platform"
+destination="$PWD/out/packages/earbleed-$platform"
 if [[ $platform == linux-x64 ]]; then
     tar -C "$root" -czf "$destination.tar.gz" "$name"
 elif [[ $platform == macos-universal ]]; then

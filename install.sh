@@ -1,10 +1,10 @@
 #!/bin/sh
-# Installs or updates Bloody Music on macOS and Linux:
-#   curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/bloodymusic/main/install.sh | sh
+# Installs or updates Earbleed on macOS and Linux:
+#   curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/earbleed/main/install.sh | sh
 set -eu
 
 # A folder or address with the packages and SHA256SUMS. The build tests new packages with it.
-from=${BLOODY_MUSIC_FROM:-https://github.com/vkpdeveloper/bloodymusic/releases/latest/download}
+from=${EARBLEED_FROM:-https://github.com/vkpdeveloper/earbleed/releases/latest/download}
 work=
 installed=
 
@@ -22,7 +22,7 @@ clean() {
 
 check_closed() {
     if command -v pgrep >/dev/null && pgrep -x -u "$(id -u)" "$1" >/dev/null; then
-        fail "Bloody Music is open. Quit it, then run this again."
+        fail "Earbleed is open. Quit it, then run this again."
     fi
 }
 
@@ -30,8 +30,8 @@ check_closed() {
 download() {
     file=$1
     mkdir -p "$2"
-    work=$(mktemp -d "$2/.bloody-music.XXXXXX")
-    echo "Downloading Bloody Music"
+    work=$(mktemp -d "$2/.earbleed.XXXXXX")
+    echo "Downloading Earbleed"
     curl -fL --retry 3 --progress-bar "$from/$file" -o "$work/$file" || fail "The download failed."
     curl -fsSL --retry 3 "$from/SHA256SUMS" -o "$work/SHA256SUMS" || fail "The download failed."
     expected=$(awk -v file="$file" '$2 == file { print $1 }' "$work/SHA256SUMS")
@@ -46,15 +46,15 @@ put() {
 }
 
 install_mac() {
-    [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || fail "Bloody Music needs macOS 15 or later."
-    check_closed BloodyMusic
+    [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || fail "Earbleed needs macOS 15 or later."
+    check_closed Earbleed
     folder=/Applications
     [ -w "$folder" ] || folder=$HOME/Applications
-    download bloodymusic-macos-universal.zip "$folder"
+    download earbleed-macos-universal.zip "$folder"
     ditto -x -k "$work/$file" "$work"
-    codesign --verify --deep --strict "$work/Bloody Music/Bloody Music.app"
-    put "$work/Bloody Music/Bloody Music.app" "$folder/Bloody Music.app"
-    echo "Installed in $folder. Open Bloody Music from Spotlight."
+    codesign --verify --deep --strict "$work/Earbleed/Earbleed.app"
+    put "$work/Earbleed/Earbleed.app" "$folder/Earbleed.app"
+    echo "Installed in $folder. Open Earbleed from Spotlight."
 }
 
 missing_libraries() {
@@ -82,31 +82,31 @@ add_libraries() {
         command -v sudo >/dev/null || fail "Run this as root, then try again: $*"
         set -- sudo "$@"
     fi
-    echo "Bloody Music needs a few system libraries. Running: $*"
+    echo "Earbleed needs a few system libraries. Running: $*"
     "$@" </dev/null || fail "Could not install the libraries."
     missing=$(missing_libraries)
     [ -z "$missing" ] || fail "These libraries are still missing: $missing"
 }
 
 install_linux() {
-    [ "$(uname -m)" = x86_64 ] || fail "Bloody Music for Linux needs a 64-bit Intel or AMD computer."
+    [ "$(uname -m)" = x86_64 ] || fail "Earbleed for Linux needs a 64-bit Intel or AMD computer."
     glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || glibc=
     minor=${glibc#glibc 2.}
     [ "$minor" != "$glibc" ] && [ "${minor%%.*}" -ge 38 ] ||
-        fail "Bloody Music needs a newer Linux with glibc 2.38, such as Ubuntu 24.04, Debian 13 or Fedora 39."
-    check_closed bloodymusic
+        fail "Earbleed needs a newer Linux with glibc 2.38, such as Ubuntu 24.04, Debian 13 or Fedora 39."
+    check_closed earbleed
     missing=$(missing_libraries)
     [ -z "$missing" ] || add_libraries
-    download bloodymusic-linux-x64.tar.gz "$HOME/.local/opt"
+    download earbleed-linux-x64.tar.gz "$HOME/.local/opt"
     tar -xzf "$work/$file" -C "$work"
-    put "$work/Bloody Music" "$HOME/.local/opt/bloody-music"
-    "$installed/Bloody Music" --add-to-menu
+    put "$work/Earbleed" "$HOME/.local/opt/earbleed"
+    "$installed/earbleed" --add-to-menu
     mkdir -p "$HOME/.local/bin"
-    ln -sfn "$installed/Bloody Music" "$HOME/.local/bin/bloody-music"
-    echo "Installed. Open Bloody Music from your app menu, or run ~/.local/bin/bloody-music."
+    ln -sfn "$installed/earbleed" "$HOME/.local/bin/earbleed"
+    echo "Installed. Open Earbleed from your app menu, or run ~/.local/bin/earbleed."
     # Without a driver the app closes at once, and the app menu doesn't show why.
     if [ -z "$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -name '*.json' 2>/dev/null)" ]; then
-        echo "No Vulkan driver found. Bloody Music won't open until you install the one for your graphics card." >&2
+        echo "No Vulkan driver found. Earbleed won't open until you install the one for your graphics card." >&2
     fi
 }
 

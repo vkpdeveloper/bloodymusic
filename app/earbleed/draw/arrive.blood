@@ -1,0 +1,233 @@
+namespace earbleed
+
+struct Arrival {
+    active: bool = false
+    way: Way = .Flip
+    last: u64 = 0
+    waiting: u64 = 0
+    hint: f32 = 0.0
+    back: f32 = 0.0
+    start: u64 = 0
+    w: f32 = 0.0, h: f32 = 0.0
+    t: f32 = 0.0
+    // Milliseconds relative to the first frame of music.
+    music: f32 = -1.0
+    names: u64 = 0
+    current: Pose = Pose { x: 0.0, y: 0.0, size: 1.0, land: 0.0, end: 0.0 }
+}
+
+fn in_air(s: State) -> bool { s.arrival.active && s.arrival.music < 0.0 }
+
+priv fn sign_in(mut s: State) {
+    if s.gate is .Choose && !s.arrival.active {
+        s.error = ""
+        s.browser = ""
+        enter(mut s, .Waiting)
+        send(mut s, "signin")
+    } else if s.gate is .Signing {
+        send(mut s, "cancel")
+    } else if s.gate is .Waiting {
+        s.error = ""
+        enter(mut s, .Choose)
+        send(mut s, "cancel")
+    }
+}
+
+priv fn finish_label(s: State) -> str {
+    if s.browser.is_empty() { "Finish in your browser" } else { "Finish in ${s.browser}" }
+}
+
+priv fn finish_width(s: State) -> f32 {
+    match s.browser { "" => 232.0, "Chromium" => 218.0, _ => 196.0 }
+}
+
+priv fn centered(mut v: ui.View<Msg>, text: str, w: f32, h: f32, size: f32, color: ui.Color) {
+    words(mut v, "label", text, w, h, ui.Style { color: .Some(color), font: ui.Font.aligned(size, face_for(text, MEDIUM), .Center) })
+}
+
+priv fn sign_button() -> ui.Id { root_id().child("signin").child("b") }
+
+priv fn door(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    if s.gate is .Loading | .Signing {
+        if s.gate is .Signing || s.turn.ms(s, v.now_ns, 360.0) >= 360.0 {
+            at(mut v, "signing", 0.0, f.h / 2.0 - 26.0, f.w, 52.0, ui.Style {}) { v =>
+                centered(mut v, "Signing in...", f.w, 52.0, 18.0, p.text)
+            }
+        }
+    } else {
+        let waiting = s.gate is .Waiting
+        let label = if waiting { finish_label(s) } else { "Sign in" }
+        let t = s.button.ms(s, v.now_ns, 300.0)
+        let k = settle(t, 300.0)
+        let hot = v.hover_within(sign_button())
+        let scale = v.spring("over", if s.pressing { 0.96 } else if hot { 1.04 } else { 1.0 }, QUICK)
+        let w = v.spring("width", if waiting { finish_width(s) } else { 132.0 }, SOFT) * scale
+        let h = 52.0 * scale
+        at(mut v, "signin", (f.w - w) / 2.0, (f.h - h) / 2.0, w, h, ui.Style { bg: .Some(p.text), radius: h / 2.0, clip_children: true }) { v =>
+            v.on_click(.SignIn)
+            v.describe(0, label)
+            at(mut v, "text", 0.0, 10.0 * (1.0 - k), w, h, ui.Style { opacity: k }) { v =>
+                centered(mut v, label, w, h, 18.0 * scale, p.back)
+            }
+        }
+    }
+    let note = if !s.error.is_empty() { s.error.clone() } else if s.gate is .Waiting {
+        if s.browser.is_empty() { "Then close the browser" } else { "Then close ${s.browser}" }
+    } else { "" }
+    if !note.is_empty() {
+        let w = f.w - 32.0
+        at(mut v, "error", 16.0, f.h / 2.0 + 36.0, w, 36.0, ui.Style {}) { v =>
+            let size = std.f32.clamp(15.0 * w / (v.measure_text(note, ui.Font.sized(15.0, MEDIUM)) + 2.0), 12.0, 15.0)
+            centered(mut v, note, w, 36.0, size, p.dim)
+        }
+    }
+}
+
+priv fn visible_names(s: State, f: Frame) -> u64 {
+    std.num.min(s.names.len(), std.f32.ceil((f.h - FOOT - home_top(f)) / f.name_h).to_u64())
+}
+
+// A resize or switching on reduced motion hands the window straight to Home.
+priv fn advance_flight(mut a: Arrival, f: Frame, calm: bool, ready: bool, count: u64, now: u64) {
+    if !a.active { return }
+    if a.start == 0 {
+        a.start = now
+        a.last = now
+        a.w = f.w
+        a.h = f.h
+    }
+    if calm || a.w != f.w || a.h != f.h { a.active = false ; return }
+    let dt = ((now - std.num.min(now, a.last)).to_f64() / 1_000_000_000.0).to_f32()
+    a.last = now
+    // Pause near the top of the toss. A photo gets a short head start, but a
+    // confirmed account can land with its initial even if the photo never comes.
+    let top: f32 = if a.way is .Slide { 0.4 } else { 0.46 }
+    if a.back > 0.0 {
+        a.t -= std.f32.min(dt, 0.05)
+        if a.t <= 0.0 { a.active = false ; return }
+    } else if a.t <= top && (count == 0 || !ready && now < a.start + 820_000_000) {
+        a.t = std.f32.min(top, a.t + dt)
+        if a.t == top && a.waiting == 0 { a.waiting = now }
+    } else {
+        // The window can sleep while waiting. Resume with one frame, not the time asleep.
+        a.t += if a.waiting > 0 { std.f32.min(dt, 0.016) } else { dt }
+        a.waiting = 0
+    }
+    if a.waiting > 0 && a.back == 0.0 {
+        a.hint = settle(((now - a.waiting) / 1_000_000).to_f32() - 420.0, 480.0)
+    } else { a.hint = unit(a.hint - dt * 8.0) }
+    a.current = pose(a.way, f, a.t)
+    let q = a.current
+    if a.music < 0.0 { a.names = count }
+    a.music = (a.t - q.land) * 1000.0
+    let duration = if a.way is .Flip { 1060.0 } else { std.f32.max(880.0, 720.0 + 42.0 * (a.names.to_f32() - 1.0)) }
+    if a.music >= duration && a.t >= q.end { a.active = false }
+}
+
+priv fn disc_width(s: State) -> f32 {
+    let a = s.arrival
+    let w = if a.back > 0.0 { mix(132.0, finish_width(s), unit(a.t / a.back)) } else { finish_width(s) }
+    mix(w, 52.0, out_cubic(a.t / 0.3))
+}
+
+fn advance_arrival(mut sh: ui.Window, mut s: State, now: u64) needs { ui.WindowHost } {
+    if s.arrival.active {
+        let f = s.view.get()
+        let count = visible_names(s, f)
+        let held = s.arrival.waiting > 0 && s.arrival.hint == 1.0
+        let ready = if s.arrival.music < 0.0 { read_face(mut s) } else { true }
+        advance_flight(mut s.arrival, f, s.calm || s.open || !(s.place is .Home), ready, count, now)
+        if s.arrival.active {
+            let q = s.arrival.current
+            if s.arrival.t >= 0.13 && s.arrival.t < q.end {
+                if held && s.arrival.waiting > 0 && s.arrival.back == 0.0 && !ready { return }
+                let w = disc_width(s)
+                let light = is_light(s)
+                if s.disc.revealed == 0 && (ready || count > 0 && s.arrival.waiting == 0 && now >= s.arrival.start + 820_000_000) {
+                    s.disc.revealed = now
+                }
+                let reveal = if s.disc.revealed == 0 { 0.0 } else { settle(((now - s.disc.revealed) / 1_000_000).to_f32(), 230.0) }
+                project_disc(mut sh, mut s.disc, q, w, light, reveal)
+                return
+            }
+        }
+    }
+    if !s.disc.id.is_none() || !s.arrival.active && s.disc.tried {
+        sh.release_image(s.disc.id)
+        s.disc = Disc {}
+    }
+}
+
+priv fn arrival(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    if s.arrival.hint < 1.0 || s.arrival.waiting == 0 || s.arrival.back > 0.0 { s.moving.set(true) }
+    // Mark both for the normal texture cache on the frame that will display them.
+    let _ = show_cover(s, s.live.avatar, 26.0)
+    if in_air(s) && !s.pictures.is_empty() {
+        let _ = show_cover(s, s.pictures[s.pictures.len() - 1].key, f.small)
+    }
+    let a = s.arrival
+    let q = a.current
+    let t = a.t
+    if a.way is .Trampoline && t >= q.free {
+        string(mut v, s, f, p, t - q.free)
+    } else if (a.way is .Slide && t >= q.end + 0.45) || (a.way is .Bungee | .Flip && a.music >= 620.0) {
+        string(mut v, s, f, p)
+    } else {
+        v.canvas_static("path", ui.Size { w: f.w, h: f.h }, |mut c: ui.canvas.Ctx| -> () {
+            match a.way {
+                .Bungee => cord(mut c, f, q, t, p.red)
+                .Trampoline => trampoline(mut c, f, q, t, p.rest)
+                .Slide => slide(mut c, f, t, p)
+                .Flip => ()
+            }
+            if !(a.way is .Slide | .Trampoline) && a.music > 0.0 {
+                let y = f.h - FOOT
+                c.line(ui.canvas.Pt.new(f.w * (1.0 - settle(a.music, 620.0)), y), ui.canvas.Pt.new(f.w, y), pen(2.0, p.rest))
+            }
+        })
+        v.decorative()
+    }
+    if a.hint > 0.0 {
+        let note = if a.back > 0.0 || s.error.is_empty() { "Signing in..." } else { s.error }
+        let y = if a.way is .Slide { f.h / 2.0 - 88.0 } else { f.h / 2.0 + 18.0 }
+        at(mut v, "checking", 0.0, y, f.w, 36.0, ui.Style { opacity: a.hint }) { v =>
+            centered(mut v, note, f.w, 36.0, 15.0, p.dim)
+        }
+    }
+    if t >= q.end { return }
+    if t < 0.13 {
+        let w = disc_width(s) * q.size
+        let h = 52.0 * q.size
+        at(mut v, "closing", q.x - w / 2.0, q.y - h / 2.0, w, h, ui.Style { bg: .Some(p.text), radius: h / 2.0, clip_children: true }) { v =>
+            let text = if a.back > 0.0 { "Sign in" } else { finish_label(s) }
+            let wide = v.measure_text(text, ui.Font.sized(18.0, MEDIUM)) + 4.0
+            let size = 18.0 * std.f32.min(q.size, (w - 24.0) / wide)
+            v.row("text", ui.Box { w: px(w), h: px(h), justify: .Center, style: v.style(ui.Style { opacity: 1.0 - t / 0.13 }) }) { v =>
+                centered(mut v, text, wide, h, size, p.back)
+            }
+        }
+    } else { draw_disc(mut v, s, q, p) }
+}
+
+priv fn strip_in(s: State, index: f32) -> f32 {
+    if !s.arrival.active { return 1.0 }
+    settle(s.arrival.music - 40.0 - index * 45.0, 540.0)
+}
+
+// Project the baselines, keeping the font size fixed. Rasterizing every
+// name at a new size every frame exhausts Metal's glyph atlas on Retina.
+priv fn entering_name(a: Arrival, f: Frame, i: u64, y: f32) -> (f32, f32, f32) {
+    if a.way is .Flip {
+        let k = settle(a.music, 900.0)
+        let theta = radians(26.0 * (1.0 - k))
+        let origin = f.h - FOOT
+        let dy = std.f32.min(0.0, y + f.name_h / 2.0 - origin)
+        let scale = 1100.0 / (1100.0 + 520.0 * (1.0 - k) - dy * std.f32.sin(theta))
+        // Limit the foreshortening so even tall scripts have room between baselines.
+        let shift = dy * (std.f32.cos(theta) * scale - 1.0) * 0.3
+        return (shift, k, (f.col * 0.6 - f.g) * (1.0 - scale))
+    }
+    let n = (a.names - i).to_f32()
+    let k = settle(a.music - 40.0 - (n - 1.0) * 42.0, 680.0)
+    ((70.0 + n * 6.0) * (1.0 - k), k, 0.0)
+}

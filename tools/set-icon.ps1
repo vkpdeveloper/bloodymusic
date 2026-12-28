@@ -1,4 +1,4 @@
-# Puts the icon into a Windows executable: set-icon.ps1 "Bloody Music.exe"
+# Puts the icon into a Windows executable: set-icon.ps1 "Earbleed.exe"
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = "Stop"
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -14,7 +14,7 @@ public static extern uint ExtractIconExW(string file, int index, IntPtr large, I
 '@
 function Fail { throw "Could not add the icon, error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
 
-$ico = [IO.File]::ReadAllBytes("$PSScriptRoot\icon\bloody-music.ico")
+$ico = [IO.File]::ReadAllBytes("$PSScriptRoot\icon\earbleed.ico")
 $count = [BitConverter]::ToUInt16($ico, 4)
 $update = [Native.Resources]::BeginUpdateResourceW($Exe, $false)
 if ($update -eq [IntPtr]::Zero) { Fail }

@@ -1,0 +1,50 @@
+namespace earbleed
+
+const ASSETS: str = "app/earbleed"
+
+fn load_fonts(mut sh: ui.Window) -> bool needs { Desktop, ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    for (slot, file, weight) in [(TITLE, "display", 1u8), (REGULAR, "regular", 0), (MEDIUM, "medium", 1), (LYRICS, "lyrics", 2)] {
+        let path = std.sys.Fs.resolve("$ASSETS/fonts/google-sans-$file.ttf") catch { std.sys.IoError { .. } => "$ASSETS/fonts/google-sans-$file.ttf" }
+        if slot == TITLE && std.os.macos() { Desktop.display_font(path) }
+        if !sh.font(slot, path, weight) {
+            std.sys.Stdio.eprintln("Could not load the $file font. Run Earbleed from the repository root.")
+            return false
+        }
+    }
+    if std.os.linux() { let _ = sh.font(JAPANESE, "Noto Sans CJK JP", 1) }
+    true
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, Desktop } {
+        Desktop.prepare()
+        let s = State {}
+        s.theme = saved_theme()
+        read_look(mut s)
+        let sh = ui.Window.open(1280.0, 820.0, "Earbleed", if is_light(s) { .Light } else { .Dark }, .Standard {
+            unified_toolbar: std.os.macos(), min_w_pt: 360.0, min_h_pt: 420.0
+        })
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        if !load_fonts(mut sh) { return 3 }
+        let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
+        defer scene.close()
+        scene.prefer(if s.calm { .Reduced } else { .Full })
+        provide { std.tasks.PoolTasks } {
+            let jobs = std.sync.Channel.new<Decode>(8)
+            let results = std.sync.Channel.new<Decoded>(8)
+            let code = scope {
+                let worker = fork { decode_loop(jobs, results) }
+                let result = run_window(mut sh, mut scene, mut s, jobs, results)
+                jobs.close()
+                results.close()
+                std.tasks.Task.join_ok(move worker)
+                result
+            }
+            std.sync.Channel.release(move jobs)
+            std.sync.Channel.release(move results)
+            code
+        }
+        0
+    }
+}

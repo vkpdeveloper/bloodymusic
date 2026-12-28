@@ -1,0 +1,262 @@
+namespace earbleed
+
+priv fn feed(mut scene: ui.Scene<Msg>, mut s: State, event: ui.Input) {
+    scene.input_with(mut s, event, draw, on)
+    respond(mut s)
+    // The second frame is where a control that has just appeared can take the keyboard.
+    for _ in 0..2 {
+        let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
+        scene.invalidate()
+    }
+    keep_keyboard(mut s, mut scene)
+    let _ = follow_scroll(mut s, mut scene)
+}
+
+priv fn press_all(mut scene: ui.Scene<Msg>, mut s: State, keys: Vec<ui.KeyIn>) {
+    for key in keys { feed(mut scene, mut s, .Key { key }) }
+}
+
+priv fn opened(mut s: State, w: f32, h: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(256, w, h)
+    feed(mut scene, mut s, .Tick { now_ns: 1_000_000_000 })
+    feed(mut scene, mut s, .Tick { now_ns: 9_000_000_000 })
+    scene
+}
+
+test "the keyboard opens a playlist, plays a song, shows its words and comes back" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Down, .Enter])
+    assert s.place is .List && s.name == "Night drive" && s.sel == .Some(0)
+    press_all(mut scene, mut s, [.Down, .Down, .Enter])
+    assert s.live.title == "Last Light" && s.live.playing && s.from == s.url
+    press_all(mut scene, mut s, [.Space])
+    assert !s.live.playing
+    feed(mut scene, mut s, .Key { key: .Right, mods: ui.Mods { shift: true } })
+    assert s.live.title == "Deep Water" && s.live.playing
+    press_all(mut scene, mut s, [.Tab])
+    assert s.open && s.tab is .Lyrics && s.live.lyrics.len() > 20
+    press_all(mut scene, mut s, [.Down, .Down])
+    assert line_at(s.live.lyrics, s.live.position) == .Some(1)
+    press_all(mut scene, mut s, [.Tab])
+    assert s.tab is .Next && s.sel == .Some(3)
+    press_all(mut scene, mut s, [.Escape])
+    assert !s.open && s.place is .List && s.sel == .Some(3)
+    press_all(mut scene, mut s, [.Escape])
+    assert s.place is .Home && s.sel == .Some(4) && s.trail.is_empty()
+}
+
+test "letters search from anywhere, and the search field edits like any other" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    // Quick typing goes on before the field that the first letter opened can take the keyboard.
+    for _ in 0..3 { scene.input_with(mut s, .Commit { text: "v" }, draw, on) }
+    feed(mut scene, mut s, .Tick { now_ns: 9_050_000_000 })
+    feed(mut scene, mut s, .Commit { text: "v" })
+    assert s.place is .Find && s.field.value == "vvvv" && scene.focused() == field_id()
+    press_all(mut scene, mut s, [.Backspace, .Left, .Left])
+    assert s.field.value == "vvv" && s.place is .Find
+    feed(mut scene, mut s, .Commit { text: "x" })
+    assert s.field.value == "vxvv"
+    press_all(mut scene, mut s, [.Backspace, .Escape])
+    assert s.place is .Home && scene.focused() == root_id()
+    feed(mut scene, mut s, .Commit { text: "vela" })
+    feed(mut scene, mut s, .Tick { now_ns: 9_200_000_000 })
+    assert s.rows[0].kind is .Artist
+    press_all(mut scene, mut s, [.Enter])
+    assert s.place is .List && s.name == "Vela" && s.past[0] == "Vela"
+    // Going back brings back the words and the row.
+    press_all(mut scene, mut s, [.Escape])
+    assert s.place is .Find && s.field.value == "vela" && s.rows[0].name == "Vela"
+    assert s.look == cover_of(s.rows[0])
+    press_all(mut scene, mut s, [.Backspace, .Backspace, .Backspace, .Backspace])
+    assert s.field.value.is_empty() && s.place is .Find && s.rows[0].kind is .Past
+    press_all(mut scene, mut s, [.Backspace])
+    assert s.place is .Home
+}
+
+test "a song's actions work from the keyboard and leave the song playing alone" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Down, .Enter, .Down, .Right])
+    assert s.acting && s.action == .Some(0)
+    press_all(mut scene, mut s, [.Right, .Enter])
+    assert !s.acting && s.live.queue[s.live.queue.len() - 1].title == "City Lights" && s.live.title == "Copper Skies"
+    press_all(mut scene, mut s, [.Right, .Enter])
+    assert s.live.queue[1].title == "City Lights"
+}
+
+test "signing out takes a second press" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    feed(mut scene, mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
+    assert s.place is .Account && !s.rows.is_empty()
+    press_all(mut scene, mut s, [.Home, .Up, .Up])
+    scene.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.profile.aim == .Setting(2)
+    assert s.confirm
+    assert !s.pending.any(|command: Command| -> bool { command.action == "signout" })
+    feed(mut scene, mut s, .Tick { now_ns: 9_100_000_000 })
+    scene.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.pending.any(|command: Command| -> bool { command.action == "signout" })
+}
+
+/// Two thirds of a second, frame by frame.
+priv fn settled(mut scene: ui.Scene<Msg>, mut s: State, mut now: u64) {
+    for _ in 0..40 {
+        now += 16_000_000
+        feed(mut scene, mut s, .Tick { now_ns: now })
+    }
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut s: State, mut now: u64, x: f32, y: f32) {
+    feed(mut scene, mut s, .Move { x, y })
+    settled(mut scene, mut s, mut now)
+    feed(mut scene, mut s, .Down { x, y })
+    feed(mut scene, mut s, .Up { x, y })
+    settled(mut scene, mut s, mut now)
+}
+
+test "a press on the dots or the play sign is not also a press on the row" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    let now: u64 = 9_000_000_000
+    // The play sign of Liked songs starts it without opening it.
+    feed(mut scene, mut s, .Move { x: 200.0, y: 180.0 })
+    settled(mut scene, mut s, mut now)
+    click(mut scene, mut s, mut now, 50.0, 180.0)
+    assert s.place is .Home && s.live.playing
+    click(mut scene, mut s, mut now, 200.0, 180.0)
+    assert s.place is .List && s.name == "Liked songs"
+    let title = s.live.title.clone()
+    feed(mut scene, mut s, .Move { x: 200.0, y: 222.0 })
+    settled(mut scene, mut s, mut now)
+    click(mut scene, mut s, mut now, s.view.get().col - 14.0, 222.0)
+    assert s.acting && s.sel == .Some(2)
+    assert s.live.title == title
+}
+
+test "a still window asks for no frames" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    for i in 1u64..5 {
+        s.moving.set(false)
+        feed(mut scene, mut s, .Tick { now_ns: 9_000_000_000 + i * 3_000_000_000 })
+    }
+    s.moving.set(false)
+    feed(mut scene, mut s, .Tick { now_ns: 30_000_000_000 })
+    let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
+    assert !scene.wants_frame() && !s.moving.get()
+}
+
+priv fn visible_selection(s: State, scene: ui.Scene<Msg>) -> bool {
+    let .Some(i) = s.sel else { return false }
+    let top = if !s.open && s.place is .Home { home_top(s.view.get()) } else { 0.0f32 }
+    let y = top + i.to_f32() * row_height(s) - scene.scroll_of(list_id(s))
+    y >= 0.0 && y + row_height(s) <= s.shown_h
+}
+
+test "keys keep the selection in view across repeat, new rows, wheel and resize" {
+    let s = pretend()
+    s.calm = true
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Reduced)
+    press_all(mut scene, mut s, [.End])
+    assert visible_selection(s, scene) && s.scrolled > 0.0
+    press_all(mut scene, mut s, [.Home, .Enter])
+    feed(mut scene, mut s, .Move { x: 100.0, y: 180.0 })
+    for i in 0u64..120 {
+        if i == 15 {
+            let rows = s.rows.clone()
+            for n in 0u64..130 { rows.push(Card { name: "Extra $n", kind: .Song }) }
+            list_page(mut s, move rows)
+        }
+        feed(mut scene, mut s, .Key { key: .Down })
+        assert visible_selection(s, scene) && s.keys
+    }
+    assert s.first > 100 && s.sel is .Some(i) && i > 120
+    let before = s.scrolled
+    feed(mut scene, mut s, .Wheel { x: 100.0, y: 180.0, dy: -400.0 })
+    assert s.scrolled < before
+    press_all(mut scene, mut s, [.Up, .PageDown, .End])
+    assert visible_selection(s, scene) && s.sel == .Some(s.rows.len() - 1)
+    feed(mut scene, mut s, .Resize { width: 390.0, height: 720.0 })
+    assert visible_selection(s, scene)
+    feed(mut scene, mut s, .Resize { width: 390.0, height: 520.0 })
+    assert visible_selection(s, scene)
+    press_all(mut scene, mut s, [.PageUp, .Home])
+    assert s.scrolled == 0.0 && s.sel == .Some(1)
+    feed(mut scene, mut s, .Commit { text: "?" })
+    press_all(mut scene, mut s, [.End])
+    assert s.place is .Keys && visible_selection(s, scene) && s.scrolled > 0.0
+    press_all(mut scene, mut s, [.Tab])
+    for i in 0..s.live.lyrics.len() { s.live.lyrics[i].at = -1 }
+    press_all(mut scene, mut s, [.Down, .PageDown])
+    assert s.scrolled > 52.0
+    press_all(mut scene, mut s, [.Home])
+    assert s.scrolled == 0.0
+}
+
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+test "only the chosen row brightens and both resting columns have enough contrast" {
+    for k in [0.0f32, 1.0] {
+        let p = inks(k)
+        let quiet = row_ink(p, false)
+        let bright = row_ink(p, true)
+        let back = luminance(p.back) + 0.05
+        let previous: f32 = 4.5
+        for color in [quiet.dim, quiet.text, bright.text] {
+            let ink = luminance(color) + 0.05
+            let ratio = std.f32.max(ink / back, back / ink)
+            assert ratio > previous
+            previous = ratio
+        }
+        assert quiet.dim == p.dim && bright.text == p.text
+    }
+}
+
+test "a still pointer leaves keyboard selection alone and moving away clears the row" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    press_all(mut scene, mut s, [.Enter])
+    let now: u64 = 9_000_000_000
+    settled(mut scene, mut s, mut now)
+    feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
+    assert s.sel == .Some(2) && !s.keys
+    press_all(mut scene, mut s, [.End])
+    settled(mut scene, mut s, mut now)
+    feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
+    assert s.keys && s.sel == .Some(s.rows.len() - 1)
+    feed(mut scene, mut s, .Move { x: 160.0, y: 64.0 })
+    assert s.sel is .None
+    feed(mut scene, mut s, .Move { x: 160.0, y: 222.0 })
+    assert s.sel is .Some(_) && !s.keys
+}
+
+test "the queue opens with the playing song at the top, by pointer or key" {
+    for keys in [false, true] {
+        let s = pretend()
+        let near = s.live.clone()
+        for _ in 0..3 { for item in s.live.queue { near.queue.push(item.clone()) } }
+        for i in 0..near.queue.len() { near.queue[i].row = i + 1 }
+        near.playingRow = 21
+        apply_live(mut s, move near)
+        let scene = opened(mut s, 1200.0, 720.0)
+        defer scene.close()
+        s.keys = keys
+        open_song(mut s, .Next, mut ui.Cmds.new<Msg>())
+        feed(mut scene, mut s, .Tick { now_ns: 9_100_000_000 })
+        feed(mut scene, mut s, .Tick { now_ns: 9_900_000_000 })
+        assert playing(s, s.queue[20]) && s.scrolled == 20.0 * row_height(s)
+        assert s.sel == if keys { .Some(20u64) } else { .None }
+    }
+}

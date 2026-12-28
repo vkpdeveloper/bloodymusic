@@ -1,0 +1,338 @@
+namespace earbleed
+
+@derive(Copy)
+struct Spring { x: f32 = 0.0, to: f32 = 0.0, v: f32 = 0.0 }
+
+struct Letter {
+    word: str
+    x: f32, y: f32, z: f32, w: f32
+    small: f32
+    dx: Spring = Spring {}, dy: Spring = Spring {}, size: Spring = Spring {}
+}
+
+struct Fragment {
+    text: str
+    aim: Aim
+    x: f32, w: f32, z: f32
+    sign: str = ""
+}
+
+struct FlowLine {
+    y: f32, h: f32, baseline: f32, pic: f32, slot: f32
+    parts: Vec<Fragment> = []
+}
+
+struct Layout {
+    dirty: bool = true
+    w: f32 = 0.0, h: f32 = 0.0
+    name: str = ""
+    compact: f32 = 0.0
+    letters: Vec<Letter> = []
+    lines: Vec<FlowLine> = []
+    range: f32 = 0.0, body: f32 = 0.0, end: f32 = 0.0
+    photo: ui.Rect = ui.Rect.zero(), small: ui.Rect = ui.Rect.zero()
+    tile: f32 = 0.0, limit: f32 = 0.0
+}
+
+fn face_box(f: Frame) -> ui.Rect {
+    let h = f.h - FOOT
+    let side = if f.phone { std.f32.min(f.w - 48.0, h - 232.0) } else { std.f32.min(h - 96.0, f.w - 360.0) }
+    let w = std.f32.max(112.0, std.f32.floor(side / 14.0) * 14.0)
+    ui.Rect { x: if f.phone { f.g } else { f.w - f.g - w }, y: if f.phone { 128.0 } else { (h - w) / 2.0 }, w, h: w }
+}
+
+fn measure(sh: ui.Window, text: str, z: f32, font: u8) -> f32 needs { ui.WindowHost } {
+    if sh.host_handle() == 0 { return text.len.to_f32() * z * 0.52 }
+    let face = face_for(text, font)
+    if std.os.linux() {
+        let bytes = std.bytes.of_str(text)
+        let start: u64 = 0
+        let i: u64 = 0
+        let total: f32 = 0.0
+        while i < text.len {
+            let (ch, _) = ui.utf8_scalar(bytes, i, text.len)
+            let end = ui.next_utf8_cluster(bytes, i, text.len)
+            if ch >= 0x1f000 && ch <= 0x1faff {
+                total += sh.measure_bytes(bytes[start..i], z, face, "") + z
+                start = end
+            }
+            i = end
+        }
+        return total + sh.measure_bytes(bytes[start..text.len], z, face, "")
+    }
+    sh.measure_bytes(text, z, face, "")
+}
+
+// A connected word must be shaped as a whole. Even in Latin keep accents
+// with the base letter. A right-to-left name keeps its own word order.
+fn units_of(name: str) -> Vec<str> {
+    for ch in name.chars() { if ch >= 0x590 && ch <= 0x8ff { return [name.clone()] } }
+    let out: Vec<str> = []
+    for word in name.split(" ") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        let joined = false
+        for ch in word.chars() { if ch > 0x52f { joined = true } }
+        if joined { out.push(word.clone()) ; continue }
+        let i: u64 = 0
+        while i < word.len {
+            let next = ui.next_utf8_cluster(word, i, word.len)
+            out.push(word[i..next].clone())
+            i = next
+        }
+    }
+    out
+}
+
+priv fn name_layout(sh: ui.Window, f: Frame, name: str) -> Layout needs { ui.WindowHost } {
+    let l = Layout { w: f.w, h: f.h, name: name.clone() }
+    let inner = f.w - 2.0 * f.g
+    let units: Vec<str> = []
+    let widths: Vec<f32> = []
+    let total: f32 = 0.03
+    let limit = (inner - 36.0) / 14.0
+    for u in units_of(name.trim()) {
+        let w = measure(sh, u, 100.0, TITLE) / 100.0
+        if total + w > limit {
+            let part = ""
+            let j: u64 = 0
+            while j < u.len {
+                let next = ui.next_utf8_cluster(u, j, u.len)
+                if total + measure(sh, u[0..next], 100.0, TITLE) / 100.0 > limit - 0.8 { break }
+                part = u[0..next].clone()
+                j = next
+            }
+            let text = "$part…"
+            let width = measure(sh, text, 100.0, TITLE) / 100.0
+            units.push(move text) ; widths.push(width) ; total += width
+            break
+        }
+        units.push(u.clone()) ; widths.push(w) ; total += w - 0.03
+    }
+    l.compact = std.f32.min(f.name, (inner - 10.0 - f.name * 0.72) / std.f32.max(total, 0.1))
+    let top: f32 = if f.phone { 70.0 } else { 46.0 }
+    for ch in name.chars() { if ch > 0x52f { top += if f.phone { 24.0 } else { 50.0 } ; break } }
+    let cap = std.f32.min(if f.phone { 210.0 } else { 300.0 }, (f.h - FOOT - top - 140.0) / 0.75)
+    let split = units.len()
+    let z = std.f32.min(cap, std.f32.min(inner / (total + 0.63), (inner - 32.0) / std.f32.max(0.1, total)))
+    let z2 = z
+    let best = z
+    let first: f32 = 0.0
+    for i in 0..units.len() {
+        if units[i] == " " {
+            let a = std.f32.min(cap, inner / (first + 0.03))
+            let b = std.f32.min(cap, inner / (total - first - widths[i] + 0.63))
+            let height = (a + b) * 0.73 + 0.16 * std.f32.min(a, b)
+            if height <= std.f32.min(264.0, f.h - FOOT - top - 140.0) && 2.0 * std.f32.min(a, b) > best {
+                z = a ; z2 = b ; split = i ; best = 2.0 * std.f32.min(a, b)
+            }
+        }
+        first += widths[i] - 0.03
+    }
+    let b1 = f.head_y + 29.0 + f.name * 0.36
+    let x = f.g
+    let y = top + z * 0.73
+    let sx = f.g
+    let d1 = f.name * 0.72
+    let desc: f32 = 0.0
+    for i in 0..units.len() {
+        if i == split {
+            y += z2 * 0.73 + std.f32.max(0.16 * std.f32.min(z, z2), desc + z2 * 0.05)
+            desc = 0.0 ; x = f.g ; z = z2
+        } else if units[i] == " " { x += (widths[i] - 0.03) * z }
+        else {
+            let u = units[i]
+            for c in u.chars() { if c > 127 || c == 'p' || c == 'q' || c == 'g' || c == 'j' || c == 'y' { desc = z * 0.24 } }
+            l.letters.push(Letter { word: u.clone(), x, y, z, w: widths[i], small: sx })
+            x += (widths[i] - 0.03) * z
+        }
+        sx += (widths[i] - 0.03) * l.compact
+    }
+    let d = std.f32.max(24.0, z * 0.535)
+    l.photo = ui.Rect { x: std.f32.min(x + z * 0.11, f.w - f.g - d), y: y - d + 0.012 * z, w: d, h: d }
+    l.small = ui.Rect { x: std.f32.min(sx + 9.0, f.w - f.g - d1), y: b1 - d1, w: d1, h: d1 }
+    l.range = std.f32.max(40.0, y - b1)
+    l.body = std.f32.max(112.0 + l.range, y + desc + 6.0)
+    l
+}
+
+struct Token {
+    text: str, aim: Aim, w: f32, z: f32, gap: f32
+    sign: str = "", mark: f32 = 0.0, penalty: f32 = 0.0
+}
+
+fn play_size(count: u64, width: f32) -> f32 {
+    let i = std.num.min(6u64, count) - 1
+    mix([22.0f32, 25.0, 29.0, 34.0, 40.0, 46.0][i], [28.0f32, 34.0, 42.0, 52.0, 63.0, 76.0][i], unit((width - 340.0) / 760.0))
+}
+
+priv fn tokens(sh: ui.Window, f: Frame, s: State, scale: f32) -> Vec<Token> needs { ui.WindowHost } {
+    let list: Vec<Token> = []
+    let base = play_size(1, f.w) * scale
+    let m = f.w - 2.0 * f.g
+    let limit = m - if f.phone { 60.0 } else { 190.0 }
+    for i in 0..s.rows.len() {
+        let q = s.profile.plays[i]
+        let day = s.profile.days[q.day]
+        let start = day.first == i && !day.label.is_empty()
+        if start {
+            let z: f32 = if f.phone { 13.0 } else { 15.0 }
+            list.push(Token { text: day.label.clone(), aim: .Day(q.day), w: std.f32.min(limit * 0.5, measure(sh, day.label, z, REGULAR)), z, gap: 0.85 * base, penalty: -5.0 })
+        }
+        let title = s.rows[i].name.trim()
+        let parts = title.split(" ")
+        for c in title.chars() { if c >= 0x590 && c <= 0x8ff { parts = [title.clone()] ; break } }
+        let z = play_size(q.count, f.w) * scale
+        let space = measure(sh, " ", z, MEDIUM)
+        let total: f32 = 0.0
+        let begin = list.len()
+        for word in parts {
+            if word.is_empty() { continue }
+            let w = measure(sh, word, z, MEDIUM)
+            let first = list.len() == begin
+            let gap = if !first { space } else if start { if f.phone { 8.0f32 } else { 11.0f32 } } else if list.is_empty() { 0.0f32 } else { 0.135f32 * (list[list.len() - 1].z + z) }
+            let max_w = limit - 0.28 * z - if start && first { gap + list[begin - 1].w } else { 0.0 }
+            let cut = w > max_w || total + w > m * (z / base) * if f.phone { 2.6 } else { 1.2 }
+            let text = if cut && w <= max_w { "$word…" } else { word.clone() }
+            let width = if cut { std.f32.min(max_w, measure(sh, text, z, MEDIUM)) } else { w }
+            list.push(Token { text: move text, aim: .Track(i), w: width, z, gap, penalty: if first { if start { 10000.0 } else { 0.0 } } else if f.phone { 6.0 } else { 14.0 } })
+            total += w + space
+            if cut { break }
+        }
+        if list.len() == begin { continue }
+        let last = list.len() - 1
+        let sign = if i + 1 == s.rows.len() || s.profile.plays[i + 1].day != q.day { "." } else { "," }
+        list[last].sign = sign.clone()
+        list[last].mark = std.f32.max(9.0, measure(sh, sign, z, MEDIUM))
+    }
+    list
+}
+
+priv fn room(f: Frame, z: f32) -> (f32, f32) {
+    let pic = if f.phone { std.f32.min(42.0, z + 6.0) } else { std.f32.min(84.0, z + 8.0) }
+    (pic, pic + if f.phone { 10.0 } else { 100.0 })
+}
+
+// Minimize ragged ends, with a cost for breaking a title and a much higher
+// one for leaving the day alone. Reserve the open cover before breaking.
+fn break_flow(f: Frame, list: Vec<Token>, top: f32) -> Vec<FlowLine> {
+    let width = f.w - 2.0 * f.g
+    let cost: Vec<f32> = [0.0]
+    let prev: Vec<u64> = [0]
+    for j in 1..list.len() + 1 {
+        let best: f32 = 1e20
+        let at = j - 1
+        let w: f32 = 0.0
+        let z: f32 = 0.0
+        for k in 0..j {
+            let i = j - k - 1
+            let t = list[i]
+            w += t.w + t.mark + if k > 0 { list[i + 1].gap } else { 0.0 }
+            z = std.f32.max(z, t.z)
+            let m = width - room(f, z).1
+            if w > m && k > 0 { break }
+            let gap = (m - w) / m
+            let c = cost[i] + 4.0 + if j == list.len() { if gap > 0.82 { 12.0 } else { 0.0 } } else { gap * gap * (if f.phone { 170.0 } else { 300.0 }) + list[j].penalty }
+            if c < best { best = c ; at = i }
+        }
+        cost.push(best) ; prev.push(at)
+    }
+    let ends: Vec<u64> = []
+    let j = list.len()
+    while j > 0 { ends.push(j) ; j = prev[j] }
+    let lines: Vec<FlowLine> = []
+    let y = top
+    let lead: f32 = if f.phone { 9.0 } else { 14.0 }
+    for k in 0..ends.len() {
+        let end = ends[ends.len() - k - 1]
+        let z: f32 = 0.0
+        for i in prev[end]..end { z = std.f32.max(z, list[i].z) }
+        let (pic, slot) = room(f, z)
+        let h = std.f32.ceil((z + lead) / 2.0) * 2.0
+        let line = FlowLine { y, h, baseline: y + lead / 2.0 + z * 0.77, pic, slot }
+        let x = f.g
+        for i in prev[end]..end {
+            let t = list[i]
+            if i > prev[end] { x += t.gap }
+            let n = line.parts.len()
+            if n > 0 && line.parts[n - 1].aim == t.aim {
+                line.parts[n - 1].text = "${line.parts[n - 1].text} ${t.text}"
+                line.parts[n - 1].w = x + t.w - line.parts[n - 1].x
+                line.parts[n - 1].sign = t.sign.clone()
+            } else { line.parts.push(Fragment { text: t.text.clone(), aim: t.aim, x, w: t.w, z: t.z, sign: t.sign.clone() }) }
+            x += t.w + t.mark
+        }
+        lines.push(move line)
+        y += h
+    }
+    lines
+}
+
+priv fn hang(mut p: Profile, f: Frame) {
+    let x: f32 = if f.phone { f.g } else { 260.0 }
+    let w = f.w - x - f.g
+    let gap: f32 = if f.phone { 24.0 } else { 32.0 }
+    let most = std.num.clamp(((w + gap) / (gap + if f.phone { 52.0 } else { 72.0 })).to_u64(), 2, 8)
+    let n: u64 = if f.phone { 2 } else { 3 }
+    loop {
+        let side = std.f32.floor((w + gap) / n.to_f32()) - gap
+        let y: f32 = if f.phone { 104.0 } else { 112.0 }
+        for d in 0..p.days.len() {
+            p.days[d].y = y
+            if f.phone { y += 34.0 }
+            let first = p.days[d].first
+            let end = if d + 1 < p.days.len() { p.days[d + 1].first } else { p.plays.len() }
+            for i in first..end {
+                p.plays[i].x = x + ((i - first) % n).to_f32() * (side + gap)
+                p.plays[i].y = y + ((i - first) / n).to_f32() * (side + gap)
+            }
+            y += ((end - first + n - 1) / n).to_f32() * (side + gap) + if f.phone { 14.0 } else { 0.0 }
+        }
+        if n >= most || y <= f.h - FOOT - 12.0 {
+            p.layout.tile = side
+            p.layout.limit = std.f32.max(0.0, y + 20.0 - f.h + FOOT)
+            return
+        }
+        n += 1
+    }
+}
+
+fn typeset(sh: ui.Window, mut s: State, f: Frame) needs { ui.WindowHost } {
+    if s.profile.layout.w != f.w || s.profile.layout.h != f.h || s.profile.layout.name != s.live.account {
+        let resize = s.profile.layout.w > 0.0
+        s.profile.layout = name_layout(sh, f, s.live.account)
+        if resize {
+            let k = unit(s.profile.scroll.x / s.profile.layout.range)
+            for j in 0..s.profile.layout.letters.len() {
+                let u = s.profile.layout.letters[j].clone()
+                s.profile.layout.letters[j].dx.x = mix(u.x, u.small, k)
+                s.profile.layout.letters[j].dy.x = mix(u.y, f.head_y + 29.0 + f.name * 0.36, k)
+                s.profile.layout.letters[j].size.x = mix(u.z, s.profile.layout.compact, k)
+            }
+        }
+    }
+    if !s.profile.layout.dirty { return }
+    let y = s.profile.layout.body + if f.phone { 46.0 } else { 52.0 }
+    let scale: f32 = if s.rows.len() <= 6 { if f.phone { 1.75 } else { 2.3 } } else { 1.0 }
+    loop {
+        let lines = break_flow(f, tokens(sh, f, s, scale), y)
+        let end = if lines.is_empty() { y } else { lines[lines.len() - 1].y + lines[lines.len() - 1].h + 30.0 }
+        if scale > 1.0 && end > f.h - FOOT { scale = std.f32.max(1.0, scale - 0.2) ; continue }
+        for i in 0..s.profile.plays.len() { s.profile.plays[i].top = 0.0 }
+        for line in lines {
+            for part in line.parts {
+                if part.aim is .Track(i) {
+                    if s.profile.plays[i].top == 0.0 { s.profile.plays[i].top = line.y }
+                    s.profile.plays[i].bottom = line.y + line.h
+                }
+            }
+        }
+        s.profile.layout.lines = move lines
+        s.profile.layout.end = if end > f.h - FOOT { std.f32.max(s.profile.layout.range, end - f.h + FOOT) } else { 0.0 }
+        break
+    }
+    hang(mut s.profile, f)
+    s.profile.layout.dirty = false
+    let aim = s.profile.aim
+    choose_profile(mut s, aim)
+}

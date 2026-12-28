@@ -6,7 +6,7 @@ import test from "node:test";
 import { findBrowser, openProfile } from "./profile.mjs";
 
 function fixture(t, platform = "linux") {
-  const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "bloodymusic-profile-")));
+  const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "earbleed-profile-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const env = { LOCALAPPDATA: join(home, "Local"), XDG_DATA_HOME: join(home, "data") };
   return { home, env, platform };

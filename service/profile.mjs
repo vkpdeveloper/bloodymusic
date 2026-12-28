@@ -51,7 +51,7 @@ function dataHome(platform, env, home) {
   throw new Error("Unsupported browser platform");
 }
 
-const unsafe = () => new Error("Unsafe Bloody Music profile directory");
+const unsafe = () => new Error("Unsafe Earbleed profile directory");
 
 function privateDirectory(path) {
   const existing = fs.lstatSync(path, { throwIfNoEntry: false });
@@ -72,10 +72,10 @@ export function openProfile({ platform = process.platform, env = process.env, ho
   const base = dataHome(platform, env, home);
   if (!isAbsolute(base) || dirname(base) === base) throw unsafe();
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
-  const root = join(fs.realpathSync.native(base), platform === "linux" ? "bloodymusic" : "Bloody Music");
+  const root = join(fs.realpathSync.native(base), platform === "linux" ? "earbleed" : "Earbleed");
   privateDirectory(root);
   const directory = join(root, "browser");
-  const owner = join(directory, ".bloodymusic-profile");
+  const owner = join(directory, ".earbleed-profile");
   const marker = join(directory, ".resume");
   const create = (path, value = "") => fs.writeFileSync(path, value, { flag: "wx", mode: 0o600 });
 

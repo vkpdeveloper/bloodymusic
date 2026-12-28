@@ -10,7 +10,7 @@ import { readCookies, signIn, signedInSince } from "./browser.mjs";
 const program = resolve("browser");
 
 function folder(t) {
-  const path = fs.mkdtempSync(join(tmpdir(), "bloodymusic-test-"));
+  const path = fs.mkdtempSync(join(tmpdir(), "earbleed-test-"));
   t.after(() => fs.rmSync(path, { recursive: true, force: true, maxRetries: 5 }));
   return path;
 }

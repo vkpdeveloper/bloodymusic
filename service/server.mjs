@@ -316,7 +316,7 @@ export async function run({ mode, sync }, {
       user = profile();
       vault = openStore(user.session);
     } catch {
-      await sync(JSON.stringify({ session: "closed", error: "Could not open the Bloody Music data folder." }));
+      await sync(JSON.stringify({ session: "closed", error: "Could not open the Earbleed data folder." }));
       return;
     }
     audio = await openAudio();
