@@ -152,7 +152,7 @@ static void property(Iter *out, int index) {
     db.message_iter_open_container(out, 'v', fields[index].type, &value);
     switch (index) {
         case Identity: string(&value, "Bloody Music"); break;
-        case DesktopEntry: string(&value, "bloodymusic"); break;
+        case DesktopEntry: string(&value, "bloody-music"); break;
         case SupportedUriSchemes: case SupportedMimeTypes:
             db.message_iter_open_container(&value, 'a', "s", &array);
             db.message_iter_close_container(&value, &array);

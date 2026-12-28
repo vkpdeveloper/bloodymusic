@@ -1,3 +1,5 @@
+<img src="tools/icon/bloody-music.png" width="128" alt="">
+
 # Bloody Music
 
 A native YouTube Music desktop client built with [Blood](https://blood-lang.org/) for Windows, Linux and macOS on Apple silicon and Intel.
@@ -9,7 +11,7 @@ Sign in with Google once in your browser. After that, your library, Home feed, s
 Download the artifact for your platform from a successful [Desktop build](https://github.com/vkpdeveloper/bloodymusic/actions/workflows/desktop.yml). Extract the downloaded archive and the package inside it.
 
 - **Windows x64** runs `Bloody Music.exe`. To play music, put `libmpv-2.dll` from [mpv](https://mpv.io/installation/) next to it.
-- **Linux x64** runs `./"Bloody Music"` inside the extracted folder. A Vulkan driver, `xdg-open` and libmpv (`libmpv2` on Ubuntu and Debian) are required.
+- **Linux x64** runs `./"Bloody Music"` inside the extracted folder. A Vulkan driver, `xdg-open` and libmpv (`libmpv2` on Ubuntu and Debian) are required. It adds Bloody Music to your app menu the first time you run it.
 - **macOS 15 or later** runs `Bloody Music.app` on Apple silicon and Intel.
 
 These are development builds. The Mac app uses an ad hoc signature and is not notarized. The Windows executable is unsigned.

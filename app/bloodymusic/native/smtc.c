@@ -259,6 +259,12 @@ extern void *ui_win_hwnd_for_host(uint64_t host);
 void bm_media_start(uint64_t host) {
     HWND window = ui_win_hwnd_for_host(host);
     if (!window) return;
+    // tools/bundle adds the icon to the executable. A plain build has none and keeps the default.
+    HINSTANCE app = GetModuleHandleW(NULL);
+    HANDLE big = LoadImageW(app, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+    HANDLE small_icon = LoadImageW(app, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    if (big) SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)big);
+    if (small_icon) SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)small_icon);
     closing = 0;
     wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (wake) worker = CreateThread(NULL, 0, connect_window, window, 0, NULL);

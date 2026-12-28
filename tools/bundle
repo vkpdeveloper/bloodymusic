@@ -16,21 +16,23 @@ assets=$folder
 mkdir -p "$folder"
 case "$platform" in
     linux-x64)
-        cp out/bloodymusic "$HOME/.local/share/bloodymusic/lib/libwgpu_native.so" "$folder/"
+        cp out/bloodymusic "$HOME/.local/share/bloodymusic/lib/libwgpu_native.so" tools/icon/bloody-music.png "$folder/"
         cp tools/launch-linux "$folder/Bloody Music"
         ;;
     windows-x64)
         cp out/bloodymusic.exe "$folder/Bloody Music.exe"
+        powershell -NoProfile -ExecutionPolicy Bypass -File tools/set-icon.ps1 "$(cygpath -w "$folder/Bloody Music.exe")"
         ;;
     macos-universal)
         app="$folder/Bloody Music.app"
         assets="$app/Contents/Resources"
-        mkdir -p "$app/Contents/MacOS"
+        mkdir -p "$app/Contents/MacOS" "$assets"
         bin="$app/Contents/MacOS/BloodyMusic"
         lipo -create out/bloodymusic out/bloodymusic-intel -output "$bin"
         lipo "$bin" -verify_arch arm64
         lipo "$bin" -verify_arch x86_64
         cp tools/Info.plist "$app/Contents/"
+        cp tools/icon/AppIcon.icns "$assets/"
         ;;
 esac
 
