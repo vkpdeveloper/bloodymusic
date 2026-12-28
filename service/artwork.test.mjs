@@ -46,8 +46,8 @@ test("covers are requested as JPEG at the shown size and only from YouTube's hos
 test("many covers load together, each is sent once, the important ones first", async t => {
   const pending = Promise.withResolvers();
   const { artwork, requests } = page(t, async () => { await pending.promise; return image(); });
-  const library = cards(40);
-  const snapshot = { account: "Listener", cover, avatar, library, playlists: library.slice(0, 1) };
+  const found = cards(40);
+  const snapshot = { account: "Listener", cover, avatar, found, playlists: found.slice(0, 1) };
   assert.deepEqual(artwork.take(snapshot, room), []);
   assert.equal(requests.length, 16);
   assert.equal(requests[0].url, artworkSource(cover, 640));
@@ -55,21 +55,24 @@ test("many covers load together, each is sent once, the important ones first", a
   pending.resolve();
   await settle();
   assert.equal(artwork.take(snapshot, room).length, 16);
-  assert.deepEqual(await drain(artwork, snapshot), library.slice(14).map(card => card.cover));
+  assert.deepEqual(await drain(artwork, snapshot), found.slice(14).map(card => card.cover));
   assert.equal(requests.length, 42);
 });
 
-test("a card that becomes the current song is sent again at full size", async t => {
+test("a cover is sent again at full size once it is shown large", async t => {
   const { artwork, requests } = page(t);
-  assert.deepEqual(await drain(artwork, { library: [{ cover }] }), [cover]);
-  assert.deepEqual(await drain(artwork, { library: [{ cover }], cover }), [cover]);
-  assert.deepEqual(await drain(artwork, { library: [{ cover }] }), []);
-  assert.deepEqual(requests.map(({ url }) => url), [artworkSource(cover, 320), artworkSource(cover, 640)]);
+  assert.deepEqual(await drain(artwork, { found: [{ cover }] }), [cover]);
+  assert.deepEqual(await drain(artwork, { found: [{ cover }], cover }), [cover]);
+  assert.deepEqual(await drain(artwork, { found: [{ cover }] }), []);
+  const [next] = cards(1);
+  artwork.look(cover);
+  assert.deepEqual(await drain(artwork, { found: [next, { cover }] }), [next.cover]);
+  assert.deepEqual(requests.map(({ url }) => url), [artworkSource(cover, 320), artworkSource(cover, 640), next.cover]);
 });
 
 test("an account change sends covers again without downloading them again", async t => {
   const { artwork, requests } = page(t);
-  const snapshot = { account: "Signed in", avatar: "", library: cards(3) };
+  const snapshot = { account: "Signed in", avatar: "", found: cards(3) };
   assert.equal((await drain(artwork, snapshot)).length, 3);
   assert.equal((await drain(artwork, { ...snapshot, account: "Listener" })).length, 3);
   assert.equal(requests.length, 3);
@@ -77,7 +80,7 @@ test("an account change sends covers again without downloading them again", asyn
 
 test("batches stay within the room left in the update and the app's limit for one image", async t => {
   const { artwork, requests } = page(t, url => image(url.includes("w640") ? 200_000 : 90_000));
-  const snapshot = { cover, library: cards(5) };
+  const snapshot = { cover, found: cards(5) };
   artwork.take(snapshot, room);
   await settle();
   await settle();
@@ -93,9 +96,9 @@ test("covers the app has dropped are sent again when they are needed", async t =
   const { artwork } = page(t);
   const all = cards(APP_COVERS + 40).map(({ cover }) => cover);
   for (let i = 0; i < all.length; i += 80) {
-    await drain(artwork, { library: all.slice(i, i + 80).map(cover => ({ cover })) });
+    await drain(artwork, { found: all.slice(i, i + 80).map(cover => ({ cover })) });
   }
-  assert.deepEqual(await drain(artwork, { library: [{ cover: all[0] }, { cover: all.at(-1) }] }), [all[0]]);
+  assert.deepEqual(await drain(artwork, { found: [{ cover: all[0] }, { cover: all.at(-1) }] }), [all[0]]);
 });
 
 test("unusable answers and lost connections hold nothing up and are not repeated at once", async t => {
@@ -105,14 +108,14 @@ test("unusable answers and lost connections hold nothing up and are not repeated
     if (url.endsWith("art2")) return new Response("", { status: 404 });
     return image();
   });
-  assert.deepEqual(await drain(artwork, { library: cards(4) }), ["https://i.ytimg.com/art3"]);
+  assert.deepEqual(await drain(artwork, { found: cards(4) }), ["https://i.ytimg.com/art3"]);
   assert.equal(requests.length, 4);
 });
 
 test("leaving a page stops its downloads", async t => {
   const { artwork, requests } = page(t, () => new Promise(() => {}));
-  artwork.take({ library: cards(2) }, room);
-  artwork.take({ library: cards(1) }, room);
+  artwork.take({ found: cards(2) }, room);
+  artwork.take({ found: cards(1) }, room);
   assert.deepEqual(requests.map(({ options }) => options.signal.aborted), [false, true]);
   artwork.close();
   assert.equal(requests[0].options.signal.aborted, true);

@@ -4,17 +4,17 @@ Package {
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "image", source: .Blood }
-        Dep { name: "svg", source: .Blood }
+        Dep { name: "motion", source: .Blood }
     ]
     ffi: Ffi {
         symbols: ["bm_*"]
         common: Link { c_sources: ["native/bridge.c", "native/browse.c"], c_flags: ["-std=c23"] }
         macos: Link {
-            c_sources: ["native/player.m"]
+            c_sources: ["native/player.m", "native/look.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AVFoundation", "CoreMedia"]
+            frameworks: ["AVFoundation", "CoreMedia", "AppKit"]
         }
-        linux: Link { c_sources: ["native/player.c"], libs: ["pthread", "m", "dl"] }
-        windows: Link { c_sources: ["native/player.c"], libs: ["ws2_32", "bcrypt", "shell32"] }
+        linux: Link { c_sources: ["native/player.c", "native/look.c"], libs: ["pthread", "m", "dl"] }
+        windows: Link { c_sources: ["native/player.c", "native/look.c"], libs: ["ws2_32", "bcrypt", "shell32", "user32", "advapi32"] }
     }
 }

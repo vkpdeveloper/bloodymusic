@@ -71,50 +71,44 @@ export function openTracks(request, changed = () => {}) {
   function play(item, fill = false) {
     if (!item) return false;
     playSerial++;
-    current = {
-      id: video(item.url), item, fill, rating: item.liked ? "like" : "",
-      pending: new Set(), lyrics: "", lyricsSource: "", related: [],
-    };
+    current = { id: video(item.url), item, fill, lyrics: [], reading: false, read: false };
     current.details = load(current);
     return true;
   }
 
-  async function extras(track, tab) {
-    if (track.pending.has(tab) || track[tab].length) return;
-    track.pending.add(tab);
+  async function words(track) {
+    if (track.reading || track.read) return;
+    track.reading = true;
     try {
       const details = await track.details;
-      const browseId = details?.[tab + "Id"];
-      if (!browseId || current !== track) return;
-      const response = await request("/browse", { browseId });
-      if (current !== track) return;
-      if (tab === "lyrics") {
-        const { lyrics, lyricsSource } = models.lyrics(response);
-        track.lyrics = lyrics;
-        track.lyricsSource = lyricsSource;
-      } else track.related = models.related(response);
+      if (!details || current !== track) return;
+      // Only the phone app's answer says when each line is sung.
+      if (details.lyricsId) track.lyrics = models.lyrics(await request("/browse", { browseId: details.lyricsId }, { phone: true }));
+      track.read = true;
     } catch {
-      if (current === track) error = tab === "lyrics" ? "Could not load the lyrics." : "Could not load related music.";
+      if (current === track) error = "Could not load the lyrics.";
     } finally {
-      track.pending.delete(tab);
+      track.reading = false;
       changed();
     }
   }
 
-  async function rate(track, action) {
-    const rating = (ratings.get(track.id) ?? track.rating) === action ? "" : action;
-    saving.add(track.id);
+  async function rate(id, liked) {
+    saving.add(id);
     try {
-      const result = await request("/like/" + (rating || "removelike"), { target: { videoId: track.id } });
+      const result = await request(liked ? "/like/like" : "/like/removelike", { target: { videoId: id } });
       if (result?.error || result?.status === "STATUS_FAILED") throw new Error();
-      ratings.set(track.id, rating);
+      ratings.set(id, liked);
     } catch {
-      if (current === track) error = "Could not update your rating.";
+      error = "Could not save your like.";
     } finally {
-      saving.delete(track.id);
+      saving.delete(id);
       changed();
     }
   }
+
+  // Likes made here are newer than the page or queue that listed the song.
+  const rated = item => ratings.has(video(item?.url)) ? { ...item, liked: ratings.get(video(item.url)) } : item;
 
   function neighbour(step) {
     const playing = index(current?.id);
@@ -142,10 +136,6 @@ export function openTracks(request, changed = () => {}) {
       if (current?.id === id) current.removedAt = slot;
       else if (slot < current?.removedAt) current.removedAt--;
       queue.splice(slot, 1);
-    } else if (action === "raise" || action === "lower") {
-      const target = slot + (action === "raise" ? -1 : 1);
-      if (slot < 0 || !queue[target]) return false;
-      [queue[slot], queue[target]] = [queue[target], queue[slot]];
     } else if (action === "add" || action === "nextInQueue") {
       if (!item || id === current?.id || (action === "add" && slot >= 0)) return false;
       const anchor = current && index(current.id) === -1;
@@ -163,7 +153,7 @@ export function openTracks(request, changed = () => {}) {
   function command(action, value, items = []) {
     error = "";
     switch (action) {
-      case "playShelf": {
+      case "play": {
         const tracks = songs(items);
         if (!tracks.length) return false;
         queue = tracks;
@@ -181,25 +171,20 @@ export function openTracks(request, changed = () => {}) {
         if (shuffle) randomize();
         else if (original) queue = original;
         return true;
-      case "clearQueue":
-        queue = [];
-        original = undefined;
-        if (current) current.fill = false;
-        return true;
-      case "like": case "dislike":
-        if (!current || saving.has(current.id)) return false;
-        void rate(current, action);
-        return true;
-      case "lyrics": case "related":
+      case "lyrics":
         if (!current) return false;
-        void extras(current, action);
+        void words(current);
         return true;
     }
     const id = video(value);
     if (!id) return false;
+    if (action === "like" || action === "unlike") {
+      if (saving.has(id)) return false;
+      void rate(id, action === "like");
+      return true;
+    }
     const queued = queue[index(id)];
-    const item = queued || items.find(row => video(row?.url) === id)
-      || current?.related.find(row => video(row.url) === id);
+    const item = queued || items.find(row => video(row?.url) === id);
     if (action !== "open") return edit(action, id, item);
     if (queued) return play(queued);
     queue = [item || { title: "", subtitle: "", cover: "", kind: "track", url: value }];
@@ -217,13 +202,11 @@ export function openTracks(request, changed = () => {}) {
     const item = current?.item;
     return {
       title: item?.title || "", artist: item?.subtitle?.split(/[•·]/, 1)[0].trim() || "",
-      cover: item?.cover || "", videoId: current?.id || "", duration: current?.duration || 0, queue: queue.slice(),
-      liked: (ratings.get(current?.id) ?? current?.rating) === "like", shuffle, repeat, playSerial,
-      lyrics: current?.lyrics || "", lyricsSource: current?.lyricsSource || "",
-      related: current?.related || [], extrasLoading: !!current?.pending.size,
+      cover: item?.cover || "", videoId: current?.id || "", duration: current?.duration || 0, queue: queue.map(rated),
+      shuffle, repeat, playSerial, lyrics: current?.lyrics || [], reading: !!current?.reading,
       ...(error ? { error } : {}),
     };
   }
 
-  return { command, snapshot, upcoming };
+  return { command, snapshot, upcoming, rated };
 }

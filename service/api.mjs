@@ -15,8 +15,11 @@ const libraries = {
 };
 const origin = "https://music.youtube.com";
 export const MAX_SHELVES = 30;
+export const MAX_CARDS = 200;
+// A page kept in memory this long is asked for again.
+const FRESH = 30 * 60 * 1000;
 // Nothing went wrong when these have nowhere to go.
-const quiet = new Set(["ended", "next", "previous", "like", "dislike"]);
+const quiet = new Set(["ended", "next", "previous", "like", "unlike", "lyrics"]);
 
 function route(value) {
   if (!URL.canParse(value)) return;
@@ -24,7 +27,8 @@ function route(value) {
   if (url.origin !== origin || url.username || url.password || url.hash) return;
   const path = url.pathname.slice(1) || "home";
   if (Object.hasOwn(pages, path)) return { view: path, browseId: pages[path] };
-  if (path === "search") return { view: "search", query: url.searchParams.get("q") };
+  const [, saved] = /^library\/(\w+)$/.exec(path) ?? [];
+  if (saved && Object.hasOwn(libraries, saved)) return { view: "library", browseId: libraries[saved] };
   if (path === "watch" && /^[\w-]{11}$/.test(url.searchParams.get("v"))) return { view: "track" };
   const id = path === "playlist" ? url.searchParams.get("list") :
     /^(?:browse|channel|album|artist|podcast)\/([\w-]+)$/.exec(path)?.[1];
@@ -32,7 +36,8 @@ function route(value) {
   const browseId = path === "playlist" ? "VL" + id : id;
   const view = browseId.startsWith("UC") ? "artist" : /^MP(RE|AL)/.test(browseId) ? "album" :
     /^MP(SP|ED)/.test(browseId) ? "podcast" : "playlist";
-  return { view, browseId };
+  const params = path === "browse/FEmusic_moods_and_genres_category" && url.searchParams.get("params");
+  return { view, browseId, ...(params && { params }) };
 }
 
 /** `changed` is called whenever the snapshot may differ. `revision` continues the page count. */
@@ -40,13 +45,13 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
   let active = true;
   let issue = "";
   const tracks = openTracks(request, changed);
-  const cache = new Map();
-  const history = [];
-  let index = -1;
+  const cache = new Map(); // key -> { result, at }
   let profile = { account: signed ? "Signed in" : "" };
   let playlists = [];
+  let settled = !signed;
   let page;
-  let suggestionQuery = "", suggestions = [];
+  let search = { query: "", found: [], completion: "", finding: false };
+  let starting = 0;
 
   // A lost connection never ends a session or a page. Keep trying while the answer is wanted.
   async function persist(load, wanted, offline = () => {}) {
@@ -70,33 +75,39 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
       if (info.account || info.avatar || info.handle) {
         profile = { ...info, account: info.account || info.handle || "Signed in" };
       }
-    } catch { issue = "Could not load your profile. Open Account to retry."; }
+    } catch { issue = "Could not load your profile."; }
     changed();
   }
 
+  // The guide has the order the listener knows. The library has the covers, and playlists the guide leaves out.
   async function guide() {
     if (!signed) return;
-    // Some accounts list their playlists only in the library.
-    playlists = await persist(() => request("/guide"), always).then(models.guide, () => []);
-    if (!playlists.length) {
-      const list = await persist(() => load({ view: "library", browseId: libraries.playlists }), always);
-      playlists = list.library.filter(item => item.kind === "playlist");
-    }
+    const [short, saved] = await Promise.all([
+      persist(() => request("/guide"), always).then(models.guide, () => []),
+      persist(() => load({ view: "library", browseId: libraries.playlists }), always)
+        .then(data => data.shelves.flatMap(shelf => shelf.cards).filter(item => item.kind === "playlist"), () => []),
+    ]);
+    const known = new Map(saved.map(item => [item.url, item]));
+    const listed = new Set(short.map(item => item.url));
+    playlists = [
+      ...short.map(item => ({ ...item, cover: item.cover || known.get(item.url)?.cover || "" })),
+      ...saved.filter(item => !listed.has(item.url)),
+    ];
+    settled = true;
     changed();
   }
 
-  function load(target, refresh = false) {
+  function load(target) {
     const key = JSON.stringify(target);
-    if (!refresh && cache.has(key)) return cache.get(key);
+    const held = cache.get(key);
+    if (held && Date.now() - held.at < FRESH) return held.result;
     const { view, query, browseId, params } = target;
-    const result = (query ? request("/search", { query }) : request("/browse", { browseId, params }))
-      .then(response => {
-        const data = models.browse(response, view);
-        return { ...data, heading: query || data.heading || view, view };
-      });
-    cache.set(key, result);
-    if (cache.size > 16) cache.delete(cache.keys().next().value);
-    result.catch(() => { if (cache.get(key) === result) cache.delete(key); });
+    const result = query ? request("/search", { query }).then(models.results)
+      : request("/browse", { browseId, params }).then(response => ({ ...models.browse(response, view), view }));
+    cache.delete(key);
+    cache.set(key, { result, at: Date.now() });
+    if (cache.size > 64) cache.delete(cache.keys().next().value);
+    result.catch(() => { if (cache.get(key)?.result === result) cache.delete(key); });
     return result;
   }
 
@@ -107,8 +118,18 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
     target.extending = true;
     try {
       const next = models.browse(await persist(() => request("/browse", { continuation: token }), () => page === target), target.view);
-      target.shelves = [...target.shelves, ...next.shelves].slice(0, MAX_SHELVES);
-      target.continuation = target.shelves.length < MAX_SHELVES && next.continuation !== token ? next.continuation : "";
+      const last = target.shelves.at(-1);
+      let full;
+      if (target.view === "playlist" && last) {
+        // The rest of the same songs.
+        const cards = [...last.cards, ...next.shelves.flatMap(shelf => shelf.cards)].slice(0, MAX_CARDS);
+        target.shelves = [...target.shelves.slice(0, -1), { ...last, cards }];
+        full = cards.length === MAX_CARDS;
+      } else {
+        target.shelves = [...target.shelves, ...next.shelves].slice(0, MAX_SHELVES);
+        full = target.shelves.length === MAX_SHELVES;
+      }
+      target.continuation = !full && next.continuation !== token ? next.continuation : "";
     } catch (error) {
       if (!(error instanceof Offline)) target.continuation = "";
     } finally {
@@ -117,20 +138,12 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
     }
   }
 
-  function navigate(target, push = true, refresh = false) {
-    if (!target || (!target.browseId && !target.query)) return false;
-    if (push) {
-      history.splice(index + 1);
-      history.push(target);
-      if (history.length > 64) history.shift();
-      index = history.length - 1;
-    }
-    suggestions = [];
-    suggestionQuery = "";
+  function navigate(target) {
+    if (!target?.browseId) return false;
     const current = ++revision;
     const wanted = () => revision === current;
-    page = { view: target.view, heading: target.query || "", shelves: [], loading: true };
-    persist(() => load(target, refresh), wanted, () => {
+    page = { view: target.view, heading: "", shelves: [], loading: true };
+    persist(() => load(target), wanted, () => {
       issue = "Could not reach YouTube Music. Trying again.";
       changed();
     }).then(data => {
@@ -138,7 +151,7 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
       if (page.loading && issue.endsWith("Trying again.")) issue = "";
       page = data;
       // The first answer holds only a few shelves. Fetch the second before anyone scrolls.
-      if (target.view === "home" && !data.extended) {
+      if (["home", "playlist"].includes(target.view) && !data.extended) {
         data.extended = true;
         void more(data);
       }
@@ -150,47 +163,63 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
     return true;
   }
 
-  function run(action, value) {
-    if (action === "suggest") {
-      suggestionQuery = value.trim().slice(0, 300);
-      suggestions = [];
-      const input = suggestionQuery;
-      if (input) request("/music/get_search_suggestions", { input }).then(response => {
-        if (input !== suggestionQuery) return;
-        suggestions = models.suggestions(response);
-        changed();
-      }).catch(() => {});
-      return true;
-    }
-    if (action === "profile") { void identify(); return true; }
-    if (action === "more") { void more(page); return true; }
-    if (action === "search") return navigate({ view: "search", query: value.trim() });
-    if (action === "library" && Object.hasOwn(libraries, value)) return navigate({ view: "library", browseId: libraries[value] });
-    if (Object.hasOwn(pages, action)) return navigate({ view: action, browseId: pages[action] });
-    if (action === "mood") {
-      const item = page.filters?.find(filter => filter.title === value);
-      return !!item && navigate({ view: "home", browseId: item.browseId, params: item.params });
-    }
-    if (action === "open") {
-      const target = route(value);
-      if (target?.view !== "track") return navigate(target);
-    }
-    if (action === "back" || action === "forward") {
-      const next = index + (action === "back" ? -1 : 1);
-      return !!history[next] && navigate(history[index = next], false);
-    }
-    if (action === "refresh") return navigate(history[index], false, true);
-    const items = action === "playShelf" ? page.shelves.find(s => s.name === value)?.cards || []
-      : [...suggestions, ...page.shelves.flatMap(s => s.cards), ...page.library || [], ...playlists];
-    return tracks.command(action, value, items);
+  // Suggestions come first and the full search adds to them. Answers for older words are dropped.
+  function find(text) {
+    const query = text.trim().slice(0, 300);
+    const current = search = { query, found: [], completion: "", finding: !!query };
+    if (!query) return true;
+    const wanted = () => search === current;
+    const add = (first, rest) => {
+      const seen = new Set(first.map(item => item.url));
+      current.found = [...first, ...rest.filter(item => !seen.has(item.url))].slice(0, 80);
+    };
+    request("/music/get_search_suggestions", { input: query }).then(response => {
+      const { queries, items } = models.suggestions(response);
+      const typed = query.toLowerCase();
+      current.completion = queries.find(words => words.length > query.length && words.toLowerCase().startsWith(typed)) ?? "";
+      add(current.found, items);
+      if (wanted()) changed();
+    }).catch(() => {});
+    persist(() => load({ view: "search", query }), wanted).then(items => add(items, current.found), () => {
+      if (wanted()) issue = "Could not search YouTube Music. Try again.";
+    }).finally(() => {
+      current.finding = false;
+      if (wanted()) changed();
+    });
+    return true;
   }
 
-  navigate({ view: "home", browseId: pages.home });
+  // Plays a playlist, album, artist or page from its first song, without showing it.
+  function play(target) {
+    if (!target?.browseId) return false;
+    const current = ++starting;
+    persist(() => load(target), () => starting === current).then(data => {
+      if (starting !== current) return;
+      if (!tracks.command("play", "", data.shelves.flatMap(shelf => shelf.cards))) issue = "There are no songs to play here.";
+    }, () => { if (starting === current) issue = "Could not start this. Try again."; }).finally(changed);
+    return true;
+  }
+
+  function run(action, value) {
+    if (action === "find") return find(value);
+    if (action === "more") { void more(page); return true; }
+    if (action === "home") return navigate({ view: "home", browseId: pages.home });
+    const target = route(value);
+    if (action === "warm") {
+      if (target?.browseId) load(target).catch(() => {});
+      return true;
+    }
+    if (action === "play") return play(target);
+    if (action === "open" && target?.view !== "track") return navigate(target);
+    if (["open", "next", "previous"].includes(action)) starting++;
+    return tracks.command(action, value, [...search.found, ...page.shelves.flatMap(shelf => shelf.cards)]);
+  }
+
+  run("home");
   void identify();
-  guide().catch(() => {});
+  void guide();
   // Keep likely navigation targets warm.
-  load({ view: "explore", browseId: pages.explore }).catch(() => {});
-  if (signed) load({ view: "library", browseId: pages.library }).catch(() => {});
+  for (const view of ["new_releases", "explore", ...(signed ? ["library"] : [])]) load({ view, browseId: pages[view] }).catch(() => {});
 
   return {
     get revision() { return revision; },
@@ -204,11 +233,12 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
     },
     close() { active = false; cache.clear(); },
     snapshot() {
-      const { filters, continuation, extending, extended, ...visible } = page;
+      const { continuation, extending, extended, ...visible } = page;
       const track = tracks.snapshot();
       return {
-        ...profile, ...visible, page: revision, more: !!continuation, playlists, suggestionQuery, suggestions,
-        ...track, error: issue || track.error || "",
+        ...profile, ...visible, ...search, found: search.found.map(tracks.rated),
+        shelves: visible.shelves.map(shelf => ({ ...shelf, cards: shelf.cards.map(tracks.rated) })),
+        page: revision, more: !!continuation, playlists, settled, ...track, error: issue || track.error || "",
       };
     },
   };

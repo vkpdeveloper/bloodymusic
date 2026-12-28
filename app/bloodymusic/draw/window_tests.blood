@@ -1,160 +1,156 @@
 namespace bloodymusic
 
-priv fn step(mut scene: ui.Scene<Msg>, mut s: State, event: ui.Input) {
+priv fn feed(mut scene: ui.Scene<Msg>, mut s: State, event: ui.Input) {
     scene.input_with(mut s, event, draw, on)
-    let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
-}
-
-test "sidebar switches between Explore, Library and Home" {
-    let s = demo()
-    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
-    defer scene.close()
-    step(mut scene, mut s, .Tick { now_ns: 1 })
-    let nav = ui.key("root").child("window").child("up").child("side").child("nav")
-    for page in ["explore", "home"] {
-        step(mut scene, mut s, .Activate { id: nav.child(page) })
-        if page == "home" { assert s.panel.is_empty() } else { assert s.panel == page }
-    }
-    apply_live(mut s, Live { account: "Listener" })
-    step(mut scene, mut s, .Activate { id: nav.child("library") })
-    assert s.pending.len() == 1 && s.pending[0].action == "library"
-}
-
-test "search opens from the keyboard and Escape returns to Home" {
-    let s = demo()
-    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
-    defer scene.close()
-    step(mut scene, mut s, .Tick { now_ns: 1 })
-    let page = ui.key("root").child("window").child("up").child("main").child("body").child("page").child("content")
-    step(mut scene, mut s, .Key { key: .Char { ch: 'l' }, mods: ui.Mods { cmd: true } })
-    step(mut scene, mut s, .Commit { text: "Goa" })
-    assert s.query == "Goa"
-    assert scene.rect_of(page.child("Your library")) is .Some(_)
-    step(mut scene, mut s, .Key { key: .Escape })
-    assert !s.suggest && s.query == "Goa"
-    step(mut scene, mut s, .Key { key: .Escape })
-    assert s.query.is_empty()
-    assert scene.rect_of(page.child("moods")) is .Some(_)
-}
-
-test "the player stays visible while Home scrolls in a narrow window" {
-    let s = demo()
-    s.live.title = "Radio"
-    let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
-    defer scene.close()
-    step(mut scene, mut s, .Tick { now_ns: 1 })
-    let window = ui.key("root").child("window")
-    let page = window.child("up").child("main").child("body").child("page")
-    let bar = window.child("bar")
-    let before = scene.rect_of(bar)
-    assert before is .Some(r) && r.h == 72.0 && r.y + r.h == 844.0
-    step(mut scene, mut s, .Wheel { x: 240.0, y: 300.0, dy: 240.0 })
-    assert scene.scroll_of(page) > 0.0
-    assert scene.rect_of(bar) == before
-}
-
-test "one click on Sign in starts the sign-in" {
-    let s = demo()
-    let scene = ui.Scene.open<Msg>(256, 390.0, 844.0)
-    defer scene.close()
-    step(mut scene, mut s, .Tick { now_ns: 1 })
-    step(mut scene, mut s, .Activate { id: ui.key("root").child("window").child("top").child("account") })
-    assert s.pending.len() == 1 && s.pending[0].action == "connect"
-    assert s.panel == "account" && !s.connecting
-}
-
-test "connected search submits once and play sends a command" {
-    let s = demo()
-    apply_live(mut s, Live { account: "Listener", view: "home", title: "Radio" })
-    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
-    defer scene.close()
-    step(mut scene, mut s, .Tick { now_ns: 1 })
-    step(mut scene, mut s, .Key { key: .Char { ch: 'l' }, mods: ui.Mods { cmd: true } })
-    step(mut scene, mut s, .Commit { text: "Chill & acoustic" })
-    assert s.pending.is_empty()
-    step(mut scene, mut s, .Key { key: .Enter })
-    assert s.pending.len() == 1 && s.pending[0].action == "search" && s.pending[0].value == "Chill & acoustic"
-    let button = ui.key("root").child("window").child("bar").child("parts").child("transport").child("button")
-    step(mut scene, mut s, .Activate { id: button })
-    assert s.pending.len() == 2 && s.pending[1].action == "toggle"
-    assert std.json.encode(s.pending[1]).contains(r#""value":"""#)
-}
-
-test "the account panel offers only what each state needs" {
-    let actions = ["connect", "signin", "cancel", "signout"]
-    let states: Vec<(str, bool, bool, str, str)> = [
-        ("", false, false, "", "connect"), ("login", true, false, "", "cancel"), ("waiting", true, false, "", ""),
-        ("expired", false, true, "", "signin"), ("", false, true, "", "signin"), ("", false, true, "Listener", "signout")
-    ]
-    for (session, connecting, connected, account, expected) in states {
-        for width in [390.0f32, 1280.0] {
-            let s = demo()
-            s.panel = "account"
-            s.connecting = connecting
-            s.connected = connected
-            s.live.session = session.clone()
-            s.live.account = account.clone()
-            let scene = ui.Scene.open<Msg>(256, width, 844.0)
-            defer scene.close()
-            step(mut scene, mut s, .Tick { now_ns: 1 })
-            let card = ui.key("root").child("window").child("up").child("main").child("body").child("account/")
-                .child("content").child("account").child("music")
-            assert scene.rect_of(card) is .Some(_)
-            for action in actions {
-                assert (scene.rect_of(card.child(action)) is .Some(_)) == (action == expected)
-            }
-        }
-    }
-}
-
-test "a click shows the new page at once and ignores the page it left" {
-    let s = demo()
-    let song = Item { title: "Song", url: "https://music.youtube.com/watch?v=aaaaaaaaaaa" }
-    let home: Vec<LiveShelf> = [LiveShelf { name: "Quick picks", cards: [song.clone()] }]
-    apply_live(mut s, Live { account: "Listener", page: 4, heading: "Home", shelves: home.clone() })
-    let _ = on(mut s, .Panel("explore"), ui.Cmds.new<Msg>())
-    assert s.live.view == "explore" && s.shelves.is_empty() && s.live.loading
-    apply_live(mut s, Live { account: "Listener", page: 4, heading: "Home", shelves: home.clone() })
-    assert s.live.view == "explore" && s.shelves.is_empty()
-    let album = Card { name: "Record", cover: "https://i.example/a", url: "https://music.youtube.com/browse/MPREabc", kind: .Albums }
-    let _ = on(mut s, .Open(album), ui.Cmds.new<Msg>())
-    assert s.live.view == "album" && s.live.heading == "Record" && s.page_cover == "https://i.example/a"
-    apply_live(mut s, Live { account: "Listener", page: 5, view: "explore", shelves: home.clone() })
-    assert s.live.view == "album" && s.shelves.is_empty()
-    apply_live(mut s, Live { account: "Listener", page: 6, view: "album", loading: true })
-    assert s.live.heading == "Record" && !s.page_cover.is_empty()
-    apply_live(mut s, Live { account: "Listener", page: 6, view: "album", heading: "Record", shelves: home.clone() })
-    assert s.shelves.len() == 1 && !s.live.loading && !s.page_cover.is_empty()
-    // A track plays without leaving the page. A refused page brings the error back.
-    let _ = on(mut s, .Open(live_card(song, "")), ui.Cmds.new<Msg>())
-    assert s.live.view == "album" && s.shelves.len() == 1
-    let _ = on(mut s, .Panel("explore"), ui.Cmds.new<Msg>())
-    apply_live(mut s, Live { account: "Listener", page: 6, view: "album", error: "Try again.", shelves: home })
-    assert s.live.view == "album" && s.error == "Try again." && s.shelves.len() == 1
-}
-
-test "Home asks for more shelves once, near the end" {
-    let s = demo()
-    let card = Item { title: "Mix", kind: "playlist", url: "https://music.youtube.com/playlist?list=A" }
-    let shelves: Vec<LiveShelf> = [LiveShelf { name: "Shelf $i", cards: [card.clone()] } for i in 0u64..8]
-    apply_live(mut s, Live { account: "Listener", page: 1, heading: "Home", more: true, shelves: shelves.clone() })
-    let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
-    defer scene.close()
-    step(mut scene, mut s, .Tick { now_ns: 1 })
-    let _ = follow_scroll(mut s, scene)
-    assert s.pending.is_empty() && s.near_first == 0 && s.near_last < 7
-    for i in 0u64..6 {
-        step(mut scene, mut s, .Wheel { x: 800.0, y: 400.0, dy: 900.0 })
+    respond(mut s)
+    // The second frame is where a control that has just appeared can take the keyboard.
+    for _ in 0..2 {
+        let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
         scene.invalidate()
-        step(mut scene, mut s, .Tick { now_ns: 2_000_000_000 + i * 1_000_000_000 })
-        let _ = follow_scroll(mut s, scene)
     }
-    assert s.pending.len() == 1 && s.pending[0].action == "more" && s.near_last == 7 && s.near_first > 0
-    s.pending.clear()
-    for i in 8u64..12 { shelves.push(LiveShelf { name: "Shelf $i", cards: [card.clone()] }) }
-    apply_live(mut s, Live { account: "Listener", page: 1, heading: "Home", more: true, shelves })
-    scene.invalidate()
-    step(mut scene, mut s, .Tick { now_ns: 9_000_000_000 })
+    keep_keyboard(mut s, mut scene)
     let _ = follow_scroll(mut s, scene)
-    assert s.pending.is_empty() && s.near_last < 11
+}
+
+priv fn press_all(mut scene: ui.Scene<Msg>, mut s: State, keys: Vec<ui.KeyIn>) {
+    for key in keys { feed(mut scene, mut s, .Key { key }) }
+}
+
+priv fn opened(mut s: State, w: f32, h: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(256, w, h)
+    feed(mut scene, mut s, .Tick { now_ns: 1_000_000_000 })
+    feed(mut scene, mut s, .Tick { now_ns: 9_000_000_000 })
+    scene
+}
+
+test "the keyboard opens a playlist, plays a song, shows its words and comes back" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Enter])
+    assert s.place is .List && s.name == "Night drive" && s.sel == .Some(0)
+    press_all(mut scene, mut s, [.Down, .Down, .Enter])
+    assert s.live.title == "Last Light" && s.live.playing && s.from == s.url
+    press_all(mut scene, mut s, [.Space])
+    assert !s.live.playing
+    feed(mut scene, mut s, .Key { key: .Right, mods: ui.Mods { shift: true } })
+    assert s.live.title == "Deep Water" && s.live.playing
+    press_all(mut scene, mut s, [.Tab])
+    assert s.open && s.tab is .Lyrics && s.live.lyrics.len() > 20
+    press_all(mut scene, mut s, [.Down, .Down])
+    assert line_at(s.live.lyrics, s.live.position) == .Some(1)
+    press_all(mut scene, mut s, [.Tab])
+    assert s.tab is .Next && s.sel == .Some(3)
+    press_all(mut scene, mut s, [.Escape])
+    assert !s.open && s.place is .List && s.sel == .Some(3)
+    press_all(mut scene, mut s, [.Escape])
+    assert s.place is .Home && s.sel == .Some(3) && s.trail.is_empty()
+}
+
+test "letters search from anywhere, and the search field edits like any other" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    // Quick typing goes on before the field that the first letter opened can take the keyboard.
+    for _ in 0..3 { scene.input_with(mut s, .Commit { text: "v" }, draw, on) }
+    feed(mut scene, mut s, .Tick { now_ns: 9_050_000_000 })
+    feed(mut scene, mut s, .Commit { text: "v" })
+    assert s.place is .Find && s.field.value == "vvvv" && scene.focused() == field_id()
+    press_all(mut scene, mut s, [.Backspace, .Left, .Left])
+    assert s.field.value == "vvv" && s.place is .Find
+    feed(mut scene, mut s, .Commit { text: "x" })
+    assert s.field.value == "vxvv"
+    press_all(mut scene, mut s, [.Backspace, .Escape])
+    assert s.place is .Home && scene.focused() == root_id()
+    feed(mut scene, mut s, .Commit { text: "vela" })
+    feed(mut scene, mut s, .Tick { now_ns: 9_200_000_000 })
+    assert s.rows[0].kind is .Artist
+    press_all(mut scene, mut s, [.Enter])
+    assert s.place is .List && s.name == "Vela" && s.past[0] == "Vela"
+    // Going back brings back the words and the row.
+    press_all(mut scene, mut s, [.Escape])
+    assert s.place is .Find && s.field.value == "vela" && s.rows[0].name == "Vela"
+    assert s.look == cover_of(s.rows[0])
+    press_all(mut scene, mut s, [.Backspace, .Backspace, .Backspace, .Backspace])
+    assert s.field.value.is_empty() && s.place is .Find && s.rows[0].kind is .Past
+    press_all(mut scene, mut s, [.Backspace])
+    assert s.place is .Home
+}
+
+test "a song's actions work from the keyboard and leave the song playing alone" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    press_all(mut scene, mut s, [.Down, .Down, .Down, .Down, .Enter, .Down, .Right])
+    assert s.acting && s.action == .Some(0)
+    press_all(mut scene, mut s, [.Right, .Enter])
+    assert !s.acting && s.live.queue[s.live.queue.len() - 1].title == "City Lights" && s.live.title == "Copper Skies"
+    press_all(mut scene, mut s, [.Right, .Enter])
+    assert s.live.queue[1].title == "City Lights"
+}
+
+test "signing out takes a second press" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    feed(mut scene, mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
+    assert s.place is .Account && s.rows.len() == 4
+    press_all(mut scene, mut s, [.End])
+    scene.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.sel == .Some(3)
+    assert s.confirm
+    assert !s.pending.any(|command: Command| -> bool { command.action == "signout" })
+    feed(mut scene, mut s, .Tick { now_ns: 9_100_000_000 })
+    scene.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.pending.any(|command: Command| -> bool { command.action == "signout" })
+}
+
+/// Two thirds of a second, frame by frame.
+priv fn settled(mut scene: ui.Scene<Msg>, mut s: State, mut now: u64) {
+    for _ in 0..40 {
+        now += 16_000_000
+        feed(mut scene, mut s, .Tick { now_ns: now })
+    }
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut s: State, mut now: u64, x: f32, y: f32) {
+    feed(mut scene, mut s, .Move { x, y })
+    settled(mut scene, mut s, mut now)
+    feed(mut scene, mut s, .Down { x, y })
+    feed(mut scene, mut s, .Up { x, y })
+    settled(mut scene, mut s, mut now)
+}
+
+test "a press on the dots or the play sign is not also a press on the row" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    let now: u64 = 9_000_000_000
+    // The play sign of Liked songs starts it without opening it.
+    feed(mut scene, mut s, .Move { x: 200.0, y: 180.0 })
+    settled(mut scene, mut s, mut now)
+    click(mut scene, mut s, mut now, 50.0, 180.0)
+    assert s.place is .Home && s.live.playing
+    click(mut scene, mut s, mut now, 200.0, 180.0)
+    assert s.place is .List && s.name == "Liked songs"
+    let title = s.live.title.clone()
+    feed(mut scene, mut s, .Move { x: 200.0, y: 222.0 })
+    settled(mut scene, mut s, mut now)
+    click(mut scene, mut s, mut now, s.view.get().col - 14.0, 222.0)
+    assert s.acting && s.sel == .Some(2)
+    assert s.live.title == title
+}
+
+test "a still window asks for no frames" {
+    let s = pretend()
+    let scene = opened(mut s, 1200.0, 720.0)
+    defer scene.close()
+    for i in 1u64..5 {
+        s.moving.set(false)
+        feed(mut scene, mut s, .Tick { now_ns: 9_000_000_000 + i * 3_000_000_000 })
+    }
+    s.moving.set(false)
+    feed(mut scene, mut s, .Tick { now_ns: 30_000_000_000 })
+    let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, draw)
+    assert !scene.wants_frame() && !s.moving.get()
 }

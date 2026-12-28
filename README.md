@@ -21,9 +21,13 @@ You need Google Chrome, Microsoft Edge, Brave or Chromium for this step. Listeni
 1. Choose **Sign in** in Bloody Music. A browser window opens with its own profile, separate from the one you normally use.
 2. Sign in to YouTube Music with your Google account. The window closes by itself and your music appears in the app.
 
-Your login is saved on this device, so the next launch goes straight to your music. If Google ends the session, the app asks you to sign in again. **Account** → **Sign out** deletes the saved login and the browser profile from this device.
+Your login is saved on this device, so the next launch goes straight to your music. If Google ends the session, the app asks you to sign in again. Your picture at the bottom right opens your account, where **Sign out** deletes the saved login and the browser profile from this device.
 
-Use Ctrl+L (Command+L on Mac) to search. Choose a suggestion, press Enter or paste a YouTube Music link. Right-click a song or open its three-dot menu for queue actions. Ctrl+J (Command+J on Mac) opens the queue. Lyrics and related tracks depend on availability for the selected song.
+## Use it
+
+Start typing anywhere to search, or paste a YouTube Music link. Move with the arrow keys, press Enter to open or play, and Esc to go back. Right-click a song, or press the right arrow on it, for its actions. Press Tab to go from the list to the lyrics and to what plays next. Drag the line at the bottom to seek.
+
+Press `?` for every key. The theme follows your system until you choose one on your account page. Lyrics depend on what YouTube Music has for the song.
 
 ### How it works
 
@@ -37,7 +41,7 @@ This is an unofficial client. It depends on endpoints that YouTube doesn't docum
 
 ## Build from source
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [Node.js 24.24](https://nodejs.org/) or later. Packaged builds include the Node runtime. Run commands from the repository root so the app can find its fonts and covers.
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [Node.js 24.24](https://nodejs.org/) or later. Packaged builds include the Node runtime. Run commands from the repository root so the app can find its fonts.
 
 ### Windows x64
 
@@ -97,10 +101,10 @@ blood test app/bloodymusic
 node --test service/*.test.mjs
 ```
 
-To render the Home screen without opening a window, pass an output path, width, height and optional vertical scroll distance.
+To draw the app with made-up music and without opening a window, pass a folder, a width, a height and the steps to take. `app/bloodymusic/pretend/shots.blood` lists the steps. Set `SHOT_SCALE` for double size.
 
 ```sh
-blood run bloodymusic.shots.main -- /tmp/bloodymusic.png 1280 820
+blood run bloodymusic.shots.main -- /tmp 1200 720 home.png key.Down key.Enter wait.900 list.png
 ```
 
 ## Credits

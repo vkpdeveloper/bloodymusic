@@ -24,14 +24,16 @@ export function artworkSource(key, size) {
   return `${base}=${[...resized, "rj"].join("-")}`;
 }
 
-function* covers({ account, avatar, cover, suggestions = [], shelves = [], playlists = [], library = [], queue = [], related = [] }) {
+// In the order they are likely to be seen. The page shows its rows one below the other.
+function* covers({ account, avatar, cover, art, found = [], shelves = [], playlists = [], queue = [] }, near) {
+  yield near;
   yield cover;
   if (account) yield avatar;
-  for (const item of suggestions.slice(0, 9)) yield item.cover;
-  for (const item of related.slice(0, 8)) yield item.cover;
-  for (const { cards } of shelves) for (const card of cards.slice(0, 8)) yield card.cover;
-  for (const items of [playlists, library, queue]) for (const item of items.slice(0, 80)) yield item.cover;
-  for (const { cards } of shelves) for (const card of cards.slice(8, 30)) yield card.cover;
+  yield art;
+  for (const items of [found, shelves.flatMap(shelf => shelf.cards).slice(0, 24), playlists, queue]) {
+    for (const item of items) yield item.cover;
+  }
+  for (const { cards } of shelves) for (const card of cards) yield card.cover;
 }
 
 /** `changed` is called when a cover is ready to send. */
@@ -42,9 +44,10 @@ export function openArtwork({ changed = () => {} } = {}) {
   const sent = new Map(); // key -> size, in the order the app received them
   let owner = "";
   let wanted = [];
-  let current;
+  let large = [];
+  let near = "";
 
-  const sizeOf = key => key === current ? 640 : 320;
+  const sizeOf = key => large.includes(key) ? 640 : 320;
 
   async function fetchImage(key, size, signal) {
     // A detailed 640 px cover can exceed the app's limit for one image.
@@ -101,7 +104,7 @@ export function openArtwork({ changed = () => {} } = {}) {
   function record(key, size) {
     if (!sent.has(key) && sent.size >= APP_COVERS) {
       for (const old of sent.keys()) {
-        if (old === current || old === owner.avatar) continue;
+        if (large.includes(old)) continue;
         sent.delete(old);
         break;
       }
@@ -118,8 +121,8 @@ export function openArtwork({ changed = () => {} } = {}) {
         owner = { account, handle, avatar };
         sent.clear();
       }
-      current = cover;
-      wanted = [...new Set(covers(snapshot))].filter(key => artworkSource(key, 320)).slice(0, APP_COVERS - 2);
+      large = [near, cover, avatar].filter(Boolean);
+      wanted = [...new Set(covers(snapshot, near))].filter(key => artworkSource(key, 320)).slice(0, APP_COVERS - 2);
       const needed = new Set(wanted.map(key => `${sizeOf(key)} ${key}`));
       for (const [id, controller] of loading) if (!needed.has(id)) controller.abort();
       const batch = [];
@@ -136,6 +139,8 @@ export function openArtwork({ changed = () => {} } = {}) {
       fill();
       return batch;
     },
+    /** The cover the app is showing large. */
+    look(key) { near = key; },
     close() {
       wanted = [];
       for (const controller of loading.values()) controller.abort();

@@ -22,10 +22,9 @@ const row = (columns, extra = {}) => ({ musicResponsiveListItemRenderer: {
 const carousel = (title, contents) => ({ musicCarouselShelfRenderer: {
   header: { musicCarouselShelfBasicHeaderRenderer: { title: words(title) } }, contents,
 } });
-const chip = (title, navigationEndpoint, extra = {}) => ({ chipCloudChipRenderer: { text: words(title), navigationEndpoint, ...extra } });
 const button = (title, clickCommand) => ({ musicNavigationButtonRenderer: { buttonText: words(title), clickCommand } });
-const page = (contents, header) => ({ contents: { singleColumnBrowseResultsRenderer: { tabs: [
-  { tabRenderer: { selected: true, content: { sectionListRenderer: { contents, header } } } },
+const page = contents => ({ contents: { singleColumnBrowseResultsRenderer: { tabs: [
+  { tabRenderer: { selected: true, content: { sectionListRenderer: { contents } } } },
 ] } } });
 
 test("home keeps shelves in order and links every kind of card", () => {
@@ -39,10 +38,7 @@ test("home keeps shelves in order and links every kind of card", () => {
       tile("New playlist", { createPlaylistEndpoint: {} }),
     ]),
     carousel("Quick picks", [row([[link("Pick", watch("video000002"))], [link("Singer", browseTo("UCsinger"))], [link("Record", browseTo("MPREb_r"))]])]),
-  ], { chipCloudRenderer: { chips: [
-    chip("Relax", browseTo("FEmusic_home", "relax%3D")),
-    chip("Focus", browseTo("FEmusic_home", "focus"), { isSelected: true, onDeselectedCommand: browseTo("FEmusic_home", "all") }),
-  ] } }), "home");
+  ]), "home");
 
   assert.equal(result.heading, "Home");
   assert.deepEqual(result.shelves.map(shelf => shelf.name), ["Speed dial", "Quick picks"]);
@@ -54,15 +50,9 @@ test("home keeps shelves in order and links every kind of card", () => {
     ["track", music + "/watch?v=video000001&list=RDsong"],
   ]);
   assert.deepEqual(result.shelves[0].cards[0], {
-    title: "Mix", subtitle: "Artist and more", kind: "playlist", cover: art, url: music + "/playlist?list=RDmix", pinned: true,
+    title: "Mix", subtitle: "Playlist", kind: "playlist", cover: art, url: music + "/playlist?list=RDmix", pinned: true,
   });
   assert.equal(result.shelves[1].cards[0].subtitle, "Singer • Record");
-  assert.deepEqual(result.moods, ["Relax", "Focus"]);
-  assert.deepEqual(result.filters, [
-    { title: "Relax", browseId: "FEmusic_home", params: "relax%3D" },
-    { title: "Focus", browseId: "FEmusic_home", params: "all" },
-  ]);
-  assert.deepEqual(result.library, []);
 });
 
 test("explore separates mood categories from page shortcuts", () => {
@@ -71,12 +61,10 @@ test("explore separates mood categories from page shortcuts", () => {
     carousel("New albums & singles", [tile("Album", browseTo("MPREb_new"))]),
     carousel("Moods & genres", [button("Chill", browseTo("FEmusic_moods_and_genres_category", "chill%3D"))]),
   ]), "explore");
-  assert.deepEqual(result.shelves.map(shelf => shelf.name), ["New albums and singles", "Moods and genres"]);
+  assert.deepEqual(result.shelves.map(shelf => shelf.name), ["New albums & singles", "Moods & genres"]);
   const mood = result.shelves[1].cards[0];
   assert.equal(mood.kind, "mood");
   assert.equal(new URL(mood.url).searchParams.get("params"), "chill%3D");
-  assert.deepEqual(result.moods, ["Chill"]);
-  assert.deepEqual(result.filters.map(filter => filter.title), ["Charts", "Chill"]);
 });
 
 test("library lists each collection once", () => {
@@ -85,12 +73,13 @@ test("library lists each collection once", () => {
     { itemSectionRenderer: { contents: [{ gridRenderer: { items: [tile("New playlist", {}), liked, liked] } }] } },
     { musicShelfRenderer: { contents: [row([[{ text: "Saved artist" }], [{ text: "12 songs" }]], { navigationEndpoint: browseTo("MPLAUCsaved") })] } },
   ]), "library");
-  assert.deepEqual(result.library.map(card => [card.title, card.kind]), [["Liked Music", "playlist"], ["Saved artist", "artist"]]);
+  assert.equal(result.shelves.length, 1);
+  assert.deepEqual(result.shelves[0].cards.map(card => [card.title, card.kind]), [["Liked Music", "playlist"], ["Saved artist", "artist"]]);
 });
 
 test("search reads the selected tab, the top result and rows without a shelf", () => {
   const song = (title, video) => row([[link(title, watch(video))], [{ text: "Song" }, { text: " • " }, link("Ado", browseTo("UCado"))]]);
-  const result = call("browse", { contents: { tabbedSearchResultsRenderer: { tabs: [
+  const response = { contents: { tabbedSearchResultsRenderer: { tabs: [
     { tabRenderer: { content: { sectionListRenderer: { contents: [song("Other tab", "video000009")] } } } },
     { tabRenderer: { selected: true, content: { sectionListRenderer: { contents: [
       { musicCardShelfRenderer: {
@@ -101,12 +90,14 @@ test("search reads the selected tab, the top result and rows without a shelf", (
       { itemSectionRenderer: { contents: [song("Two", "video000003")] } },
       { musicShelfRenderer: { title: words("Songs"), contents: [song("Three", "video000004")] } },
     ] } } } },
-  ] } } }, "search");
+  ] } } };
+  const result = call("browse", response, "search");
   assert.deepEqual(result.shelves.map(shelf => [shelf.name, shelf.cards.map(card => card.title)]), [
     ["Top result", ["Ado", "Top song"]], ["Search", ["One", "Two"]], ["Songs", ["Three"]],
   ]);
   assert.equal(result.shelves[0].cards[0].kind, "artist");
-  assert.equal(result.shelves[2].cards[0].subtitle, "Song • Ado");
+  assert.equal(result.shelves[2].cards[0].subtitle, "Ado");
+  assert.deepEqual(call("results", response).map(card => card.title), ["Ado", "Top song", "One", "Two", "Three"]);
 });
 
 test("album tracks take the artist and artwork from the header", () => {
@@ -126,7 +117,7 @@ test("album tracks take the artist and artwork from the header", () => {
   } } }, "album");
   assert.equal(result.heading, "A LA SALA");
   assert.deepEqual(result.shelves, [{ name: "A LA SALA", cards: [{
-    title: "Track", subtitle: "Khruangbin • 171K plays", kind: "track", cover: art,
+    title: "Track", subtitle: "Khruangbin", kind: "track", cover: art,
     url: music + "/watch?v=video000001&list=OLAK5uy_album",
   }] }]);
 });
@@ -146,7 +137,7 @@ test("continuations and episodes use the same rows", () => {
   }
 });
 
-test("suggestions support both layouts and escape queries", () => {
+test("suggestions support both layouts and separate words from matches", () => {
   const rows = [
     { searchSuggestionRenderer: { suggestion: words("ac/dc & more"), navigationEndpoint: { searchEndpoint: { query: "ac/dc & more" } } } },
     { historySuggestionRenderer: { suggestion: words("old"), navigationEndpoint: { searchEndpoint: { query: "old" } }, serviceEndpoint: { feedbackEndpoint: { feedbackToken: "secret" } } } },
@@ -154,9 +145,8 @@ test("suggestions support both layouts and escape queries", () => {
   ];
   const sections = call("suggestions", { contents: [{ searchSuggestionsSectionRenderer: { contents: rows } }] });
   assert.deepEqual(sections, call("suggestions", { contents: [{ sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: rows } }] } }] }));
-  assert.deepEqual(sections.map(entry => [entry.kind, entry.url]), [
-    ["suggestion", music + "/search?q=ac%2Fdc%20%26%20more"], ["suggestion", music + "/search?q=old"], ["artist", music + "/channel/UCcure"],
-  ]);
+  assert.deepEqual(sections.queries, ["ac/dc & more", "old"]);
+  assert.deepEqual(sections.items.map(entry => [entry.kind, entry.url]), [["artist", music + "/channel/UCcure"]]);
   assert.doesNotMatch(JSON.stringify(sections), /secret/);
 });
 
@@ -185,8 +175,8 @@ test("the guide returns only playlists and marks pinned ones", () => {
 
 test("malformed responses and unsafe destinations produce no cards", () => {
   for (const json of [undefined, null, {}, { contents: null }, { error: { code: 401 } }]) {
-    assert.deepEqual(call("browse", json, "home"), { heading: "Home", shelves: [], library: [], moods: [], filters: [], continuation: "" });
-    assert.deepEqual(call("suggestions", json), []);
+    assert.deepEqual(call("browse", json, "home"), { heading: "Home", art: "", shelves: [], continuation: "" });
+    assert.deepEqual(call("suggestions", json), { queries: [], items: [] });
     assert.deepEqual(call("guide", json), []);
   }
   const result = call("browse", page([carousel("Shelf", [
@@ -212,12 +202,30 @@ test("Speed dial reads songs, playlists and albums from the newer card layout", 
   assert.equal(shelf.name, "Speed dial");
   assert.deepEqual(shelf.cards, [
     { title: "Song", subtitle: "", kind: "track", cover: art, url: music + "/watch?v=video000001" },
-    { title: "Mix", subtitle: "", kind: "playlist", cover: art, url: music + "/playlist?list=RDmix" },
-    { title: "Album", subtitle: "", kind: "album", cover: art, url: music + "/browse/MPREb_a" },
+    { title: "Mix", subtitle: "Playlist", kind: "playlist", cover: art, url: music + "/playlist?list=RDmix" },
+    { title: "Album", subtitle: "Album", kind: "album", cover: art, url: music + "/browse/MPREb_a" },
   ]);
 });
 
-test("a page names its next batch of shelves in every layout, but not a shelf's own", () => {
+test("rows say who made them, how long they are and whether they are liked", () => {
+  const cards = columns => call("browse", page([{ musicShelfRenderer: { contents: columns.map(([runs, extra]) => row(runs, extra)) } }])).shelves[0].cards;
+  const facts = (value, videoId) => [[[link("Name", watch(videoId))], [{ text: value }]]];
+  const [timed, found, album, single, bare] = cards([
+    [facts("Olivia Dean • The Art • 40M plays", "video000001")[0], {
+      fixedColumns: [{ musicResponsiveListItemFixedColumnRenderer: { text: words("3:22") } }],
+      menu: { menuRenderer: { topLevelButtons: [{ likeButtonRenderer: { likeStatus: "LIKE" } }] } },
+    }],
+    [facts("Song • 5:38 • 1.2B plays", "video000002")[0]],
+    [[[{ text: "Record" }], [{ text: "Album • Daft Punk • 2013" }]], { navigationEndpoint: browseTo("MPREb_a") }],
+    [[[{ text: "One" }], [{ text: "Single • 2020" }]], { navigationEndpoint: browseTo("MPREb_b") }],
+    [[[{ text: "Someone" }], [{ text: "72M monthly audience" }]], { navigationEndpoint: browseTo("UCx") }],
+  ]);
+  assert.deepEqual([timed.subtitle, timed.time, timed.liked], ["Olivia Dean • The Art", "3:22", true]);
+  assert.deepEqual([found.subtitle, found.time, found.liked], ["", "5:38", undefined]);
+  assert.deepEqual([album.subtitle, single.subtitle, bare.subtitle], ["Album by Daft Punk", "Single", "Artist"]);
+});
+
+test("a page names its next batch in every layout, but only a playlist's shelf has its own", () => {
   const token = json => call("browse", json).continuation;
   const continuations = value => [{ nextContinuationData: { continuation: value } }];
   const item = value => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: value } } } });
@@ -225,4 +233,6 @@ test("a page names its next batch of shelves in every layout, but not a shelf's 
   assert.equal(token({ continuationContents: { sectionListContinuation: { contents: [], continuations: continuations("second") } } }), "second");
   assert.equal(token(page([carousel("Shelf", []), item("third")])), "third");
   assert.equal(token(page([{ musicShelfRenderer: { contents: [], continuations: continuations("songs") } }])), "");
+  assert.equal(token(page([{ musicPlaylistShelfRenderer: { contents: [item("rest")] } }, item("other lists")])), "rest");
+  assert.equal(token({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [item("fourth")] } }] }), "fourth");
 });

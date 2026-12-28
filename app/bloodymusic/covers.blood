@@ -2,7 +2,7 @@ namespace bloodymusic
 
 // The helper sends each cover once and mirrors this limit, so evict in the same order.
 const MAX_COVERS: u64 = 600
-// The renderer holds 256 images, including the icons and the sample covers.
+// The renderer holds 256 images.
 priv const MAX_TEXTURES: u64 = 168
 
 /// Compressed bytes are kept for every cover. Only covers on screen hold a texture, one for each
@@ -16,13 +16,11 @@ struct Cover {
 
 priv fn cover_level(size: f32) -> u64 { if size <= 64.0 { 0 } else if size <= 240.0 { 1 } else { 2 } }
 
-fn has_cover(s: State, key: str) -> bool { s.covers.contains(key) || s.images.contains(key) }
-
 /// Note that a cover is on screen, and return the best texture it has so far.
 fn show_cover(s: State, key: str, size: f32) -> ui.ImageId {
-    let .Some(art) = s.covers.get_view(key) else { return s.images.lookup(key) ?? ui.ImageId.none() }
+    let .Some(art) = s.covers.get_view(key) else { return ui.ImageId.none() }
     let level = cover_level(size)
-    if !s.offscreen.get() { art.drawn[level].set(s.frame.get()) }
+    art.drawn[level].set(s.frame.get())
     for i in [level, 1, 2, 0] {
         if !art.textures[i].is_none() { return art.textures[i] }
     }

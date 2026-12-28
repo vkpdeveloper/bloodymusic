@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { MAX_SHELVES, openCatalog } from "./api.mjs";
+import { MAX_CARDS, MAX_SHELVES, openCatalog } from "./api.mjs";
 import { openArtwork } from "./artwork.mjs";
 import { readCookies, signIn } from "./browser.mjs";
 import { findBrowser, openProfile } from "./profile.mjs";
@@ -9,9 +9,10 @@ import { startAudio } from "./stream.mjs";
 const MAX_BODY = 512 * 1024;
 const ARTWORK_ROOM = 384 * 1024;
 const fieldBytes = {
-  account: 512, handle: 512, title: 1024, artist: 2048, heading: 1024, videoId: 128, error: 1024,
-  suggestionQuery: 2048, lyrics: 65536, lyricsSource: 1024,
+  account: 512, handle: 512, title: 1024, artist: 2048, heading: 1024, videoId: 128, error: 1024, query: 2048, completion: 1024,
 };
+// How many items the app takes from each list. A page's cards may be a whole playlist.
+const listCaps = { shelves: MAX_SHELVES, cards: MAX_CARDS, lyrics: 400 };
 
 /** The app's snapshot as JSON, within the limits its decoder enforces. */
 export function encode(data) {
@@ -25,11 +26,10 @@ export function encode(data) {
     }
   }
   // Keep the first items of each list.
-  for (let limit = 80; limit; limit = Math.floor(limit / 2)) {
+  for (let limit = 400; limit; limit = Math.floor(limit / 2)) {
     const body = JSON.stringify(snapshot, (key, value) => {
       if (!Array.isArray(value)) return value;
-      const cap = key === "shelves" ? MAX_SHELVES : key === "cards" ? 30 : 80;
-      return value.slice(0, Math.min(cap, limit));
+      return value.slice(0, Math.min(listCaps[key] ?? 80, limit));
     });
     if (Buffer.byteLength(body) < MAX_BODY - 1024) return body;
   }
@@ -98,7 +98,7 @@ export async function run({ mode, sync }, {
     pages = catalog?.revision ?? pages;
     catalog?.close();
     session = next;
-    catalog = openCatalog({ signed: next.signed, request: (path, body) => next.request(path, body) }, { changed, revision: pages, retry });
+    catalog = openCatalog({ signed: next.signed, request: (...args) => next.request(...args) }, { changed, revision: pages, retry });
     changed();
   }
 
@@ -224,6 +224,9 @@ export async function run({ mode, sync }, {
       });
     } else if (action === "signin") {
       if (!work && !session?.signed) begin(openLogin);
+    } else if (action === "look") {
+      artwork.look(value);
+      changed();
     } else if (catalog) {
       catalog.command(action, value);
       prepare();

@@ -37,8 +37,7 @@ test "a clicked song starts before its details arrive and is not started twice" 
 
 test "the end of a song is reported once and repeat plays it again" {
     let player = test_player()
-    let s = demo()
-    s.connected = true
+    let s = State { gate: .In }
     s.live.videoId = "aaaaaaaaaaa"
     s.live.duration = 200.5
     let _ = sent(mut player, "open", SONG_A)
@@ -74,14 +73,12 @@ test "playback controls stay in the app and show at once" {
 
 test "a failed song explains itself where it is and clears once another plays" {
     let player = test_player()
-    let s = demo()
-    s.connected = true
-    s.panel = "queue"
+    let s = State { gate: .In }
     s.live.videoId = "aaaaaaaaaaa"
     let _ = sent(mut player, "open", SONG_A)
     let failed = PlayerEvent { error: "Could not play this song." }
     player_event(mut player, mut s, failed.clone())
-    assert s.panel == "queue" && s.error == "Could not play this song." && !s.live.playing
+    assert s.error == "Could not play this song." && !s.live.playing
     let reason = Live { audio: player.audio.clone(), videoId: "aaaaaaaaaaa", error: "This song isn't available." }
     player_update(mut player, mut reason)
     assert reason.error == "This song isn't available."

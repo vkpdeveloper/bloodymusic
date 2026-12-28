@@ -1,0 +1,59 @@
+namespace bloodymusic
+
+// Signs drawn as strokes, so they stay sharp at any size and can move from one shape to the next.
+
+priv fn pen(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+
+fn pt(x: f32, y: f32, scale: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * scale, y * scale) }
+
+priv fn four(mut c: ui.canvas.Ctx, size: f32, from: [f32; 8], to: [f32; 8], k: f32, ink: ui.Color) {
+    let pts: Vec<ui.canvas.Pt> = []
+    for i in 0u64..4 { pts.push(pt(mix(from[i * 2], to[i * 2], k), mix(from[i * 2 + 1], to[i * 2 + 1], k), size / 100.0)) }
+    c.tri_solid(pts[0], pts[1], pts[2], ink, 0u32)
+    c.tri_solid(pts[0], pts[2], pts[3], ink, 0u32)
+    // Where the two meet, a Mac shows a hairline. This covers it, stopping short of the corners.
+    let (dx, dy) = ((pts[2].x - pts[0].x) * 0.08, (pts[2].y - pts[0].y) * 0.08)
+    c.line(ui.canvas.Pt.new(pts[0].x + dx, pts[0].y + dy), ui.canvas.Pt.new(pts[2].x - dx, pts[2].y - dy), pen(0.9, ink))
+    // Elsewhere triangles have hard edges. A thin outline softens them.
+    for i in 0u64..4 { c.line(pts[i], pts[(i + 1) % 4], pen(0.9, ink)) }
+}
+
+/// A play sign that parts into a pause sign as `k` goes to 1.
+fn play_mark(mut v: ui.View<Msg>, key: str, size: f32, k: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c: ui.canvas.Ctx| -> () {
+        four(mut c, size, [14.0, 6.0, 55.0, 28.0, 55.0, 72.0, 14.0, 94.0], [16.0, 6.0, 36.0, 6.0, 36.0, 94.0, 16.0, 94.0], k, ink)
+        four(mut c, size, [54.0, 27.5, 94.0, 50.0, 94.0, 50.0, 54.0, 72.5], [64.0, 6.0, 84.0, 6.0, 84.0, 94.0, 64.0, 94.0], k, ink)
+    })
+    v.decorative()
+}
+
+fn step_mark(mut v: ui.View<Msg>, key: str, size: f32, forward: bool, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c: ui.canvas.Ctx| -> () {
+        let k = size / 24.0
+        let st = pen(1.8 * k, ink)
+        let (back, tip, bar): (f32, f32, f32) = if forward { (6.0, 15.0, 18.0) } else { (18.0, 9.0, 6.0) }
+        c.tri_solid(pt(back, 5.0, k), pt(tip, 12.0, k), pt(back, 19.0, k), ink, 0u32)
+        c.line(pt(back, 5.0, k), pt(tip, 12.0, k), st)
+        c.line(pt(tip, 12.0, k), pt(back, 19.0, k), st)
+        c.line(pt(back, 19.0, k), pt(back, 5.0, k), st)
+        c.line(pt(bar, 5.0, k), pt(bar, 19.0, k), st)
+    })
+    v.decorative()
+}
+
+fn back_mark(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c: ui.canvas.Ctx| -> () {
+        let k = size / 24.0
+        c.line(pt(14.5, 5.5, k), pt(8.0, 12.0, k), pen(1.8 * k, ink))
+        c.line(pt(8.0, 12.0, k), pt(14.5, 18.5, k), pen(1.8 * k, ink))
+    })
+    v.decorative()
+}
+
+fn dots_mark(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c: ui.canvas.Ctx| -> () {
+        let k = size / 24.0
+        for x in [5.0f32, 12.0, 19.0] { c.line(pt(x - 0.01, 12.0, k), pt(x + 0.01, 12.0, k), pen(3.0 * k, ink)) }
+    })
+    v.decorative()
+}

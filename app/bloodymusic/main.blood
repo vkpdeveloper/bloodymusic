@@ -2,59 +2,33 @@ namespace bloodymusic
 
 const ASSETS: str = "app/bloodymusic"
 
-fn load_assets(mut sh: ui.Window, mut s: State) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
-    for (slot, file, weight) in [(TITLE, "roboto-title", 2u8), (REGULAR, "roboto-regular", 0), (MEDIUM, "roboto-medium", 1), (HALF, "roboto-bold", 2), (WORDMARK, "roboto-condensed", 2)] {
-        let path = std.sys.Fs.resolve("$ASSETS/fonts/$file.ttf") catch { std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("Could not resolve the path to $file.ttf")
-            return false
-        } }
+fn load_fonts(mut sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    for (slot, file, weight) in [(TITLE, "display", 1u8), (REGULAR, "regular", 0), (MEDIUM, "medium", 1), (LYRICS, "lyrics", 2)] {
+        let path = std.sys.Fs.resolve("$ASSETS/fonts/google-sans-$file.ttf") catch { std.sys.IoError { .. } => "$ASSETS/fonts/google-sans-$file.ttf" }
         if !sh.font(slot, path, weight) {
-            std.sys.Stdio.eprintln("Could not load $file. Run Bloody Music from the repository root.")
+            std.sys.Stdio.eprintln("Could not load the $file font. Run Bloody Music from the repository root.")
             return false
         }
     }
-    if !sh.font(JAPANESE, "Noto Sans CJK JP", 1) {
-        let _ = sh.font(JAPANESE, if std.os.macos() { "Hiragino Sans" } else { "Yu Gothic" }, 1)
-    }
-    if !load_icons(mut sh, mut s) { return false }
-    if !load_covers(mut sh, mut s.images, s.library) { return false }
-    if !load_covers(mut sh, mut s.images, s.recent) { return false }
-    for shelf in s.shelves {
-        if !load_covers(mut sh, mut s.images, shelf.cards) { return false }
-    }
-    true
-}
-
-fn load_covers(mut sh: ui.Window, mut images: Map<str, ui.ImageId>, cards: Vec<Card>) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
-    for card in cards {
-        let key = card.cover
-        if images.contains(key) { continue }
-        let path = "$ASSETS/pretend/covers/$key.jpg"
-        try {
-            let img = image.decode(std.sys.Fs.read(path)?, image.Caps.default())?
-            let id = sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
-            if id.is_none() { return false }
-            let _ = images.insert(key.clone(), id)
-        } catch { _ => {
-            std.sys.Stdio.eprintln("Could not load $path")
-            return false
-        } }
-    }
+    if std.os.linux() { let _ = sh.font(JAPANESE, "Noto Sans CJK JP", 1) }
     true
 }
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host, Desktop } {
         Desktop.prepare()
-        let sh = ui.Window.open(1280.0, 820.0, "Bloody Music", .Dark, .Standard {
+        let s = State {}
+        s.theme = saved_theme()
+        read_look(mut s)
+        let sh = ui.Window.open(1280.0, 820.0, "Bloody Music", if is_light(s) { .Light } else { .Dark }, .Standard {
             unified_toolbar: std.os.macos(), min_w_pt: 360.0, min_h_pt: 420.0
         })
         if !sh.is_open() { return 2 }
         defer sh.close()
-        let s = demo()
-        if !load_assets(mut sh, mut s) { return 3 }
+        if !load_fonts(mut sh) { return 3 }
         let scene = ui.Scene.open<Msg>(256, 1280.0, 820.0)
         defer scene.close()
+        scene.prefer(if s.calm { .Reduced } else { .Full })
         run_window(mut sh, mut scene, mut s)
         0
     }

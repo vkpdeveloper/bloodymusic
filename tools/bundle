@@ -34,9 +34,8 @@ case "$platform" in
         ;;
 esac
 
-mkdir -p "$assets/app/bloodymusic/pretend" "$assets/service"
+mkdir -p "$assets/app/bloodymusic" "$assets/service"
 cp -R app/bloodymusic/fonts "$assets/app/bloodymusic/"
-cp -R app/bloodymusic/pretend/covers "$assets/app/bloodymusic/pretend/"
 tools/setup-node "$assets/service"
 for file in service/*.mjs; do
     [[ $file == *.test.mjs ]] || cp "$file" "$assets/service/"

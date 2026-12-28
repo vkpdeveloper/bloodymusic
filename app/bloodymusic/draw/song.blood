@@ -1,0 +1,183 @@
+namespace bloodymusic
+
+/// Where the lyrics are, so a new line can roll up from the last one.
+struct Song {
+    fresh: Cue = Cue {}
+    line: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    was: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    start: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    serial: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+}
+
+/// The open song: its lyrics, or the songs up next in the same list as everywhere else.
+fn song(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+    let shown = v.spring("song", if s.open { 1.0 } else { 0.0 }, QUICK)
+    if !s.open && shown < 0.01 { return }
+    let top: f32 = if f.phone { 102.0 + f.big } else if s.tab is .Lyrics { 84.0 } else { 112.0 }
+    let h = std.f32.max(0.0, f.h - FOOT - top)
+    if s.tab is .Next {
+        at(mut v, "queue", 0.0, top, f.song, h, ui.Style { opacity: clear(p, shown), clip_children: true }) { v =>
+            rows(mut v, s, f, p, "rows", s.queue, s.open, f.song, 0.0, 1, s.drops[2])
+        }
+        return
+    }
+    let lines = s.live.lyrics
+    let style = ui.Style { opacity: clear(p, shown), clip_children: true }
+    if lines.is_empty() {
+        at(mut v, "lyrics", 0.0, top, f.song, h, style) { v =>
+            if s.live.reading { quiet_lines(mut v, s, f, p, s.song.fresh, f.song) } else {
+                at(mut v, "none", f.g, 28.0, f.song - f.g, 44.0, ui.Style {}) { v => words(mut v, "w", "No lyrics for this song", f.song - f.g, 44.0, type_of(17.0, REGULAR, p.dim)) }
+            }
+        }
+        return
+    }
+    if lines[0].at < 0 { sheet(mut v, s, f, p, lines, top, h, style) } else {
+        // Lines are placed in the whole window, so one can leave through the top.
+        v.stack("lyrics", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: clear(p, shown) }) }) { v => timed(mut v, s, f, p, lines, top, h) }
+    }
+}
+
+priv fn lyric_size(f: Frame) -> f32 { if f.phone { 23.0 } else if f.narrow { 26.0 } else { 32.0 } }
+
+/// Where to cut so that no row is wider than `limit`.
+priv fn fill(ends: Vec<u64>, widths: Vec<f32>, limit: f32) -> Vec<u64> {
+    let cuts: Vec<u64> = []
+    let x: f32 = 0.0
+    for i in 0..widths.len() {
+        if x > 0.0 && x + widths[i] > limit {
+            cuts.push(ends[i - 1])
+            x = 0.0
+        }
+        x += widths[i]
+    }
+    cuts.push(ends[ends.len() - 1])
+    cuts
+}
+
+/// Breaks a line where it has to, into rows of about the same length.
+fn broken(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> Vec<str> {
+    if v.measure_text(text, font) <= width { return [text.clone()] }
+    // Japanese and Chinese can break after any sign, other scripts only between words.
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    for ch in text.chars() {
+        at += if ch < 0x80 { 1 } else if ch < 0x800 { 2 } else if ch < 0x10000 { 3 } else { 4 }
+        if ch == ' ' || (ch >= 0x2e80 && ch < 0xfb00) { ends.push(at) }
+    }
+    if ends.is_empty() || ends[ends.len() - 1] != text.len { ends.push(text.len) }
+    let widths: Vec<f32> = []
+    let from: u64 = 0
+    for end in ends {
+        widths.push(v.measure_text(text[from..end], font))
+        from = end
+    }
+    let need = fill(ends, widths, width).len()
+    let low = width * 0.4
+    let high = width
+    for _ in 0u64..7 {
+        let mid = (low + high) / 2.0
+        if fill(ends, widths, mid).len() > need { low = mid } else { high = mid }
+    }
+    let out: Vec<str> = []
+    from = 0
+    for cut in fill(ends, widths, high) {
+        out.push(text[from..cut].trim().clone())
+        from = cut
+    }
+    out
+}
+
+/// Lyrics without times are a calm sheet to scroll.
+priv fn sheet(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, lines: Vec<Line>, top: f32, h: f32, style: ui.Style) {
+    let size = lyric_size(f) * 0.8
+    let width = f.song - f.g
+    at(mut v, "lyrics", 0.0, top, f.song, h, style) { v =>
+        v.scroll("sheet", ui.Box { h: .Fill, pad: ui.Insets { left: f.g, top: 28.0, right: 0.0, bottom: 40.0 } }) { v =>
+            for i in 0..lines.len() {
+                let type = type_of(size, face_for(lines[i].text, LYRICS), p.text)
+                let parts = broken(mut v, lines[i].text, type.font, width)
+                v.col_ix(i, ui.Box { h: px(parts.len().to_f32() * size * 1.3 + 8.0) }) { v =>
+                    for n in 0..parts.len() { v.stack_ix(n, ui.Box { h: px(size * 1.3) }) { v => words(mut v, "w", parts[n], width, size * 1.3, type) } }
+                }
+            }
+        }
+    }
+}
+
+/// The line being sung is bright. Lines roll up one after another, like a sheet being pulled.
+priv fn timed(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, lines: Vec<Line>, top: f32, h: f32) {
+    let now = v.now_ns
+    // 0 before the first line, then one more than the line's index.
+    let on = if line_at(lines, s.live.position) is .Some(i) { i + 1 } else { 0 }
+    let fresh = s.song.serial.get() != s.song.fresh.n + 1
+    if fresh {
+        s.song.serial.set(s.song.fresh.n + 1)
+        s.song.line.set(on)
+        s.song.was.set(on)
+        s.song.start.set(0)
+    } else if s.song.line.get() != on {
+        s.song.was.set(s.song.line.get())
+        s.song.line.set(on)
+        s.song.start.set(now)
+    }
+    let was = s.song.was.get()
+    let hop = if on > was { on - was } else { was - on }
+    let since: f32 = if s.song.start.get() == 0 || s.calm { 100_000.0 } else { ((now - std.num.min(now, s.song.start.get())).to_f64() / 1_000_000.0).to_f32() }
+    if hop <= 3 && since < 400.0 { s.moving.set(true) }
+
+    let size = lyric_size(f)
+    let gap: f32 = if f.narrow { 8.0 } else { 10.0 }
+    let width = f.song - f.g - 8.0
+    let middle = if on == 0 { 0 } else { on - 1 }
+    let first = if middle > 7 { middle - 7 } else { 0 }
+    let end = std.num.min(lines.len(), middle + 14)
+    let parts: Vec<Vec<str>> = []
+    let tops: Vec<f32> = []
+    let heights: Vec<f32> = []
+    let y: f32 = 0.0
+    for i in first..end {
+        let broke = broken(mut v, lines[i].text, ui.Font.sized(size, face_for(lines[i].text, LYRICS)), width)
+        let line_h = broke.len().to_f32() * size * 1.18 + gap * 2.0
+        tops.push(y)
+        heights.push(line_h)
+        y += line_h
+        parts.push(move broke)
+    }
+    let rest = top + h * if f.phone { 0.3 } else { 0.4 }
+    // How far the sheet is pulled for the line being sung now, and for the one before.
+    let pulls: Vec<f32> = []
+    for n in [on, was] {
+        let i = std.num.clamp(if n == 0 { 0 } else { n - 1 }, first, end - 1) - first
+        pulls.push(rest - tops[i] - heights[i] / 2.0)
+    }
+    let entering = s.song.fresh.ms(s, now, 1100.0)
+    for i in first..end {
+        let after = if i + 1 > on { i + 1 - on } else { 0 }
+        let waits = hop <= 3 && on > was && since < after.to_f32() * 42.0
+        let y = v.spring("y$i", tops[i - first] + pulls[if waits { 1 } else { 0 }], SLOW)
+        let rise = settle(entering - std.f32.max(0.0, (i.to_f32() + 1.0 - on.to_f32()) + 3.0) * 30.0, 540.0)
+        y += 60.0 * (1.0 - rise)
+        let current = i + 1 == on
+        let bright = v.spring("on$i", if current { 1.0 } else { 0.0 }, QUICK)
+        let line_h = heights[i - first]
+        let at_y = (y + line_h / 2.0 - top) / h
+        let edge = std.f32.min(unit(at_y / 0.14), unit((1.0 - at_y) / 0.28))
+        if y < 0.0 || edge <= 0.0 { continue }
+        v.stack_at("line", i, ui.Box { h: .Fill, pad: ui.Insets { left: f.g, top: y } }) { v =>
+            v.stack("b", ui.Box { w: px(width + 8.0), h: px(line_h) }) { v =>
+                v.on_click(.Line(i))
+                v.describe(if current { ui.SELECTED } else { 0 }, lines[i].text)
+                let hover = v.is_hovered(v.scope_id()) && !current
+                let alpha = std.f32.max(mix(0.3, 1.0, bright), if hover { 0.6 } else { 0.0 })
+                let style = ui.Style { opacity: clear(p, alpha * edge * rise), scale: mix(0.95, 1.0, bright), anchor_x: 0.0, group_opacity: false }
+                v.stack("s", ui.Box { h: px(line_h), style: v.style(style) }) { v =>
+                    let rows = parts[i - first]
+                    let type = type_of(size, face_for(lines[i].text, LYRICS), p.text)
+                    for n in 0..rows.len() {
+                        v.stack_ix(n, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: gap + n.to_f32() * size * 1.18 } }) { v => words(mut v, "w", rows[n], width + 8.0, size * 1.18, type) }
+                    }
+                }
+            }
+        }
+    }
+}

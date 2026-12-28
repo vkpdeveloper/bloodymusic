@@ -180,7 +180,7 @@ test("a guest needs no browser and commands never wait for the network", async (
   const running = f.start();
   await f.until(loaded);
   f.api = () => new Promise(() => {});
-  f.send("search", "never answered");
+  f.send("find", "never answered");
   f.send("open", "https://music.youtube.com/watch?v=sample00002");
   const playing = await f.until(({ videoId }) => videoId === "sample00002");
   assert.equal(playing.duration, 12);
@@ -199,8 +199,8 @@ test("a result is sent at once although the app read the last update unnoticed",
   await f.until(loaded);
   f.api = async () => { await delay(30); return { contents: [song] }; };
   const started = performance.now();
-  f.send("search", "word");
-  await f.until(({ view, loading }) => view === "search" && !loading);
+  f.send("find", "word");
+  await f.until(({ found, finding }) => found?.length && !finding);
   assert.ok(performance.now() - started < 500);
   f.quit();
   await running;
@@ -240,9 +240,9 @@ test("closing the app during sign-in or a cookie read ends the browser first", a
 });
 
 test("updates stay within the app's limits", () => {
-  const long = encode({ title: "\u00e9".repeat(5000), lyrics: "x".repeat(100000), error: "line\nbreak" });
+  const long = encode({ title: "\u00e9".repeat(5000), lyrics: Array(500).fill({ at: 1, text: "x" }), error: "line\nbreak" });
   assert.ok(Buffer.byteLength(JSON.parse(long).title) <= 1024);
-  assert.ok(JSON.parse(long).lyrics.length <= 65536);
+  assert.equal(JSON.parse(long).lyrics.length, 400);
   assert.equal(JSON.parse(long).error, "line\nbreak");
   const card = { title: "t".repeat(400), url: "u".repeat(400) };
   const shelves = Array.from({ length: 40 }, (_, i) => ({ name: String(i), cards: Array(50).fill(card) }));
@@ -250,7 +250,7 @@ test("updates stay within the app's limits", () => {
   assert.ok(Buffer.byteLength(big) < 512 * 1024);
   assert.equal(JSON.parse(big).account, "Listener");
   const small = JSON.parse(encode({ shelves: shelves.map(({ name }) => ({ name, cards: Array(50).fill({}) })), queue: Array(200).fill({}) }));
-  assert.deepEqual([small.shelves.length, small.shelves[0].cards.length, small.queue.length], [30, 30, 80]);
+  assert.deepEqual([small.shelves.length, small.shelves[0].cards.length, small.queue.length], [30, 50, 80]);
 });
 
 test("only native loopback endpoints with per-launch credentials can be used", async t => {

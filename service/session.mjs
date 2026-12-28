@@ -17,6 +17,8 @@ const SYSTEMS = {
 const USER_AGENT = `Mozilla/5.0 (${SYSTEMS[process.platform] ?? SYSTEMS.linux}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36`;
 const allowed = new Set(["/browse", "/search", "/next", "/music/get_search_suggestions",
   "/account/account_menu", "/guide", "/like/like", "/like/dislike", "/like/removelike"]);
+// The phone app gets the times of lyrics, which the website never does.
+const PHONE = { clientName: "ANDROID_MUSIC", clientVersion: "7.21.50" };
 const signingCookies = ["__Secure-3PAPISID", "SAPISID"];
 
 /** YouTube said this login is no longer valid. */
@@ -229,8 +231,10 @@ export class Session {
     this.#changed();
   }
 
-  async request(path, body = {}) {
+  /** `phone` asks as the phone app and without the account. */
+  async request(path, body = {}, { phone = false } = {}) {
     if (!allowed.has(path)) throw new Error("Unsupported request");
+    if (phone) return this.#ask(path, body);
     let tried = false;
     for (;;) {
       if (this.expired) throw new Rejected("Signed out");
@@ -259,7 +263,13 @@ export class Session {
 
   async #renew() {
     if (this.#renewed) this.#expire();
-    const cookies = await this.#recover().catch(() => []);
+    let cookies;
+    try {
+      cookies = await this.#recover();
+    } catch (error) {
+      // An unread profile says nothing about the login. The app may be quitting, or the browser too slow.
+      throw new Offline("Could not read the sign-in browser", { cause: error });
+    }
     if (!hasAccount(cookies)) this.#expire();
     const previous = this.#cookies;
     this.#cookies = musicCookies(cookies);
@@ -272,6 +282,17 @@ export class Session {
       this.#cookies = previous;
       throw error;
     }
+  }
+
+  async #ask(path, body) {
+    const { country } = this.#config;
+    const { response } = await this.#fetch(`${ORIGIN}/youtubei/v1${path}?prettyPrint=false`, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ ...body, context: { client: { ...PHONE, hl: "en", ...(country && { gl: country }) } } }),
+    });
+    const result = await response.json();
+    if (result.error || !response.ok) throw new Error("Music request failed");
+    return result;
   }
 
   async #send(path, body) {

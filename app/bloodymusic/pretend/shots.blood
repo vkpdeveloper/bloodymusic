@@ -1,72 +1,98 @@
 namespace bloodymusic
 
-/// Render through the same window and draw function, without the host's sample keystrokes.
+/// Draws the app without a screen. Each step is a word, and `name.png` saves the picture:
+/// `signedout waiting expired loading welcome light`, `key.Down key.shift.Right`, `type.ve`,
+/// `move.X.Y click.X.Y right.X.Y down.X.Y drag.X.Y up.X.Y wheel.X.Y.DY`, `size.W.H`, `at.SECONDS`, `wait.MS`.
 fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
-    if args.len() < 3 {
-        std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FILE.png WIDTH HEIGHT [SCROLL] [PANEL] [SNAPSHOT.json]")
+    if args.len() < 4 {
+        std.sys.Stdio.eprintln("usage: blood run bloodymusic.shots.main -- FOLDER WIDTH HEIGHT STEP...")
         return 1
     }
-    let w = std.num.parse_u64(args[1]) ?? return 1
-    let h = std.num.parse_u64(args[2]) ?? return 1
-    if w < 360 || h < 420 || w > 4096 || h > 4096 { return 1 }
-    let sh = ui.Window.open(w.to_f32(), h.to_f32(), "Bloody Music", .Dark, .Headless { scale: .Scale1x })
+    let w = (std.num.parse_u64(args[1]) ?? 0).to_f32()
+    let h = (std.num.parse_u64(args[2]) ?? 0).to_f32()
+    if w < 360.0 || h < 420.0 || w > 4096.0 || h > 4096.0 { return 1 }
+    let sh = ui.Window.open(w, h, "Bloody Music", .Dark, .Headless { scale: if std.sys.Env.var("SHOT_SCALE") is .Some(_) { .Retina2x } else { .Scale1x } })
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let s = demo()
-    if !load_assets(mut sh, mut s) { return 3 }
-    if args.len() > 5 {
-        let json = std.sys.Fs.read(args[5]) ?? return 1
-        let live = parse_live(json) ?? return 1
-        for art in live.artwork { receive_cover(mut sh, mut s, art.key, art.data) }
-        apply_live(mut s, move live)
-        if s.live.view == "search" { s.query = s.live.heading.clone() }
+    if !load_fonts(mut sh) { return 3 }
+    let s = pretend()
+    for cover in ["c01", "c02", "c03", "c04", "c05", "c06", "c07", "c09", "c11", "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c22"] {
+        let _ = s.covers.insert("$COVER$cover", Cover { bytes: std.sys.Fs.read("$ASSETS/pretend/covers/$cover.jpg") ?? return 3 })
     }
-    if args.len() > 4 {
-        match args[4] {
-            "home" => ()
-            "waiting" | "login" => {
-                s.panel = "account"
-                s.connected = false
-                s.connecting = true
-                s.live.session = args[4].clone()
-            }
-            "menu" => s.options = true
-            "suggest" => {
-                s.query = "Night"
-                s.search_history = ["Night drive", "Night music"]
-                s.suggest = true
-                refresh_suggestions(mut s)
-            }
-            "context" | "queueMenu" => {
-                if s.live.queue.is_empty() { return 1 }
-                s.context_card = .Some(live_card(s.live.queue[0], s.live.videoId))
-                s.context_x = w.to_f32() * 0.46
-                s.context_y = 244.0
-                if args[4] == "queueMenu" {
-                    s.in_queue = true
-                    s.panel = "queue"
-                }
-            }
-            "account" | "now" | "lyrics" | "queue" | "history" | "explore" | "library" | "related" => s.panel = args[4].clone()
-            _ => return 1
-        }
-    }
-    let scene = ui.Scene.open<Msg>(256, w.to_f32(), h.to_f32())
+    let scene = ui.Scene.open<Msg>(256, w, h)
     defer scene.close()
-    for i in 0u64..12 {
-        if i == 2 && args.len() > 3 {
-            let dy = std.num.parse_u64(args[3]) ?? return 1
-            scene.input_with(mut s, .Wheel { x: w.to_f32() * 0.75, y: 280.0, dy: dy.to_f32() }, draw, on)
+    let now: u64 = 1_000_000_000
+    frames(mut sh, mut scene, mut s, mut now, 1500)
+    for n in 3..args.len() {
+        let step = args[n]
+        if step.ends_with(".png") {
+            if !sh.screenshot("${args[0]}/$step") { return 4 }
+            continue
         }
-        scene.input_with(mut s, .Tick { now_ns: 1_000_000_000 + i * 16_666_667 }, draw, on)
+        let parts = step.split(".")
+        let x = if parts.len() > 1 { std.num.parse_f64(parts[1]) ?? 0.0 } else { 0.0 }
+        let y = if parts.len() > 2 { std.num.parse_f64(parts[2]) ?? 0.0 } else { 0.0 }
+        let (px, py) = (x.to_f32(), y.to_f32())
+        match parts[0] {
+            "wait" => frames(mut sh, mut scene, mut s, mut now, x.to_u64())
+            "signedout" => { clear_personal(mut s) ; s.live = Live {} ; enter(mut s, .Choose) }
+            "expired" => apply_live(mut s, Live { session: "expired" })
+            "waiting" => { s.live = Live {} ; enter(mut s, .Waiting) }
+            "loading" => { s.live = Live {} ; s.turn.play() ; enter(mut s, .Loading) }
+            "welcome" => { s.live = pretend().live ; enter(mut s, .Welcome) ; refresh_picture(mut s) }
+            "in" => { enter(mut s, .In) ; refresh_picture(mut s) }
+            "light" => s.theme = .Light
+            "calm" => { s.calm = true ; scene.prefer(.Reduced) }
+            "error" => s.error = "Could not reach YouTube Music. Trying again."
+            "slow" => { s.live.loading = true ; s.live.shelves.clear() ; s.rows.clear() ; s.pending.clear() }
+            "plain" => for i in 0..s.live.lyrics.len() { s.live.lyrics[i].at = -1 }
+            "at" => s.live.position = x
+            "size" => scene.input_with(mut s, .Resize { width: px, height: py }, draw, on)
+            "type" => scene.input_with(mut s, .Commit { text: parts[1].replace("_", " ") }, draw, on)
+            "key" => {
+                let mods = ui.Mods { shift: parts[1] == "shift", cmd: parts[1] == "cmd" }
+                let key: ui.KeyIn = match parts[parts.len() - 1] {
+                    "Up" => .Up, "Down" => .Down, "Left" => .Left, "Right" => .Right, "Tab" => .Tab, "Enter" => .Enter
+                    "Escape" => .Escape, "Space" => .Space, "Backspace" => .Backspace, "PageDown" => .PageDown, "End" => .End
+                    _ => .Char { ch: parts[parts.len() - 1].byte(0).to_u32() }
+                }
+                scene.input_with(mut s, .Key { key, mods }, draw, on)
+            }
+            "move" => scene.input_with(mut s, .Move { x: px, y: py }, draw, on)
+            "click" => {
+                scene.input_with(mut s, .Move { x: px, y: py }, draw, on)
+                frames(mut sh, mut scene, mut s, mut now, 16)
+                scene.input_with(mut s, .Down { x: px, y: py }, draw, on)
+                scene.input_with(mut s, .Up { x: px, y: py }, draw, on)
+            }
+            "down" => scene.input_with(mut s, .Down { x: px, y: py }, draw, on)
+            "drag" => scene.input_with(mut s, .Move { x: px, y: py }, draw, on)
+            "up" => scene.input_with(mut s, .Up { x: px, y: py }, draw, on)
+            "wheel" => scene.input_with(mut s, .Wheel { x: px, y: py, dy: (std.num.parse_f64(parts[3]) ?? 0.0).to_f32() }, draw, on)
+            _ => {
+                std.sys.Stdio.eprintln("Unknown step $step")
+                return 1
+            }
+        }
+        frames(mut sh, mut scene, mut s, mut now, 0)
+    }
+    0
+}
+
+priv fn frames(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, mut now: u64, ms: u64) needs { ui.WindowHost, std.sys.Clock } {
+    for _ in 0..ms / 16 + 1 {
+        now += 16_000_000
+        respond(mut s)
+        scene.input_with(mut s, .Tick { now_ns: now }, draw, on)
         while load_drawn_covers(mut sh, mut s) is .Unfinished {}
         let _ = follow_scroll(mut s, scene)
         scene.invalidate()
+        s.moving.set(false)
         let kind = scene.step_host_with(s, mut sh, draw)
+        keep_keyboard(mut s, mut scene)
         if !(kind is .Idle) { let _ = sh.present_offscreen(mut scene, kind, false) }
     }
-    if sh.screenshot(args[0]) { 0 } else { 4 }
 }
 
 namespace bloodymusic.shots

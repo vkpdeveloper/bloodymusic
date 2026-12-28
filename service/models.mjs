@@ -95,6 +95,20 @@ function lockup(view) {
   };
 }
 
+const types = /^(?:Song|Video|Episode|Album|Single|EP|Audiobook|Artist|Playlist|Podcast|Profile)$/;
+const counts = /^[\d.,]+[KMB]? (?:plays|views|songs|tracks|subscribers|monthly (?:audience|listeners))$/i;
+const clock = /^\d+(?::\d\d){1,2}$/;
+
+// What a list says next to a name: the artist and album of a song, the kind of anything else.
+function describe(kind, parts) {
+  const all = parts.flatMap(part => part.split(/\s*•\s*/)).filter(Boolean);
+  const facts = all.filter(fact => !types.test(fact) && !counts.test(fact) && !clock.test(fact));
+  if (kind === "track") return facts.slice(0, 2).join(" • ");
+  if (kind !== "album") return kind.charAt(0).toUpperCase() + kind.slice(1);
+  const by = facts.find(fact => !/^\d{4}$/.test(fact));
+  return (all.find(fact => /^(?:Single|EP|Audiobook)$/.test(fact)) || "Album") + (by ? " by " + by : "");
+}
+
 // `page` supplies the artist and artwork that an album page shows only in its header.
 function item(node, page) {
   const row = node?.lockupViewModel ? lockup(node.lockupViewModel) : firstOf(node, rowKeys);
@@ -113,40 +127,30 @@ function item(node, page) {
   if (page?.artist && destination.kind === "track"
     && !details.some(field => list(field?.runs).some(run => collection(run?.navigationEndpoint)?.kind === "artist"))
     && !parts.some(part => part.includes(page.artist))) parts.unshift(page.artist);
+  const time = [text(row.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text), ...parts.flatMap(part => part.split(" • "))]
+    .find(part => clock.test(part));
+  const liked = list(row.menu?.menuRenderer?.topLevelButtons).some(button => button?.likeButtonRenderer?.likeStatus === "LIKE");
   return {
-    title, subtitle: parts.join(" • "), kind: destination.kind,
-    cover: cover(row.thumbnail || row.thumbnailRenderer) || page?.cover || "",
-    url: destination.url, ...(isPinned(row) && { pinned: true }),
+    title, subtitle: describe(destination.kind, parts), kind: destination.kind,
+    cover: cover(row.thumbnail || row.thumbnailRenderer) || page?.cover || "", url: destination.url,
+    ...(time && { time }), ...(liked && { liked }), ...(isPinned(row) && { pinned: true }),
   };
 }
 
-function filter(label, endpoint) {
-  const title = text(label);
-  const browseId = id(endpoint?.browseEndpoint?.browseId);
-  const params = endpoint?.browseEndpoint?.params ?? "";
-  if (title && browseId && typeof params === "string" && /^[\w%=+/.~-]{0,8192}$/.test(params)) {
-    return { title, browseId, params };
-  }
-}
-
-const button = node => filter(node?.buttonText, node?.clickCommand);
-// Choosing the selected chip again clears it, as it does on the web.
-const chip = node => filter(node?.text, node?.isSelected && node.onDeselectedCommand || node?.navigationEndpoint);
-
 function card(node, page) {
-  if (!node?.musicNavigationButtonRenderer) return item(node, page);
-  const mood = button(node.musicNavigationButtonRenderer);
-  if (mood?.browseId !== moodCategory) return;
-  const url = `${origin}/browse/${mood.browseId}${mood.params && `?params=${encodeURIComponent(mood.params)}`}`;
-  return { title: mood.title, subtitle: "", kind: "mood", cover: "", url };
+  const mood = node?.musicNavigationButtonRenderer;
+  if (!mood) return item(node, page);
+  const title = text(mood.buttonText);
+  const { browseId, params = "" } = mood.clickCommand?.browseEndpoint ?? {};
+  if (!title || browseId !== moodCategory || !/^[\w%=+/.~-]{0,8192}$/.test(params)) return;
+  const url = `${origin}/browse/${browseId}${params && `?params=${encodeURIComponent(params)}`}`;
+  return { title, subtitle: "", kind: "mood", cover: "", url };
 }
 
 function shelfName(shelf, top) {
   const title = Object.values(shelf.header || {}).map(value => text(value?.title || value?.headline)).find(Boolean);
   if (top) return title || "Top result";
-  // The app looks these two shelves up by name.
-  return (title || text(shelf.title))
-    .replace(/^(Moods|New albums) & (genres|singles)$/i, "$1 and $2");
+  return title || text(shelf.title);
 }
 
 function readShelves(roots, page) {
@@ -163,7 +167,10 @@ function readShelves(roots, page) {
       loose = undefined;
       const top = Boolean(node.musicCardShelfRenderer);
       const rows = list(shelf.contents || shelf.items);
-      return add(shelfName(shelf, top), (top ? [node, ...rows] : rows).map(row => card(row, page)).filter(Boolean));
+      const first = top ? card(node, page) : undefined;
+      // Songs listed under an artist don't repeat the name.
+      const under = first?.kind === "artist" ? { ...page, artist: first.title } : page;
+      return add(shelfName(shelf, top), [first, ...rows.map(row => card(row, under))].filter(Boolean));
     }
     const single = card(node, page);
     if (single) {
@@ -187,12 +194,18 @@ function readShelves(roots, page) {
   return shelves;
 }
 
-// The token for the next batch of shelves, when the page has one.
+const nextToken = (node, items) => node.continuations?.[0]?.nextContinuationData?.continuation
+  || items.at(-1)?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+
+// The token for the next batch of songs in a playlist, or of shelves on any other page.
 function continuation(roots) {
+  for (const shelf of ["musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "appendContinuationItemsAction"]
+    .flatMap(key => collect(roots, key))) {
+    const token = nextToken(shelf, list(shelf.contents || shelf.continuationItems));
+    if (typeof token === "string" && token.length <= 16384) return token;
+  }
   for (const list of ["sectionListRenderer", "sectionListContinuation"].flatMap(key => collect(roots, key))) {
-    const items = Array.isArray(list.contents) ? list.contents : [];
-    const token = list.continuations?.[0]?.nextContinuationData?.continuation
-      || items.at(-1)?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+    const token = nextToken(list, Array.isArray(list.contents) ? list.contents : []);
     if (typeof token === "string" && token.length <= 16384) return token;
   }
   return "";
@@ -207,39 +220,33 @@ export function browse(json, view = "home") {
   const name = view.replaceAll("_", " ");
   const heading = text(header?.title) || name.charAt(0).toUpperCase() + name.slice(1);
   const page = { heading };
+  const art = cover(header?.thumbnail);
   if (view === "album") {
     const artists = list(header?.subtitle?.runs)
       .filter(run => collection(run?.navigationEndpoint)?.kind === "artist").map(text => text.text);
     page.artist = text(header?.straplineTextOne) || artists.join(", ");
-    page.cover = cover(header?.thumbnail);
+    page.cover = art;
   }
-  const shelves = readShelves(roots, page);
-  const filters = unique([
-    ...collect(roots, "chipCloudChipRenderer").map(chip),
-    ...collect(roots, "musicNavigationButtonRenderer").map(button),
-  ].filter(Boolean), value => JSON.stringify([value.title, value.browseId, value.params]));
-  return {
-    heading, shelves,
-    library: /^library/.test(view)
-      ? unique(shelves.flatMap(shelf => shelf.cards).filter(value => value.kind !== "mood"), value => value.url) : [],
-    moods: [...new Set(filters.filter(value => [moodCategory, "FEmusic_home"].includes(value.browseId))
-      .map(value => value.title))],
-    filters, continuation: continuation(roots),
-  };
+  let shelves = readShelves(roots, page);
+  if (view === "library") {
+    const cards = unique(shelves.flatMap(shelf => shelf.cards), value => value.url);
+    shelves = cards.length ? [{ name: heading, cards }] : [];
+  }
+  return { heading, art, shelves, continuation: continuation(roots) };
 }
 
+/** Search results in one list, best match first. */
+export const results = json => unique(browse(json, "search").shelves.flatMap(shelf => shelf.cards), value => value.url);
+
+/** What YouTube Music offers while you type: a way to finish the words, and direct matches. */
 export function suggestions(json) {
   // Some sessions receive ordinary shelves instead of suggestion sections.
   const sections = ["searchSuggestionsSectionRenderer", "musicShelfRenderer"]
     .flatMap(key => collect(json?.contents, key));
-  return unique(sections.flatMap(section => list(section.contents)).map(node => {
-    const row = node?.searchSuggestionRenderer || node?.historySuggestionRenderer;
-    if (!row) return item(node);
-    const title = text(row.navigationEndpoint?.searchEndpoint?.query) || text(row.suggestion);
-    return title && {
-      title, subtitle: "", kind: "suggestion", cover: "", url: `${origin}/search?q=${encodeURIComponent(title)}`,
-    };
-  }).filter(Boolean), value => value.url);
+  const rows = sections.flatMap(section => list(section.contents));
+  const queries = rows.map(node => node?.searchSuggestionRenderer || node?.historySuggestionRenderer).filter(Boolean)
+    .map(row => text(row.navigationEndpoint?.searchEndpoint?.query) || text(row.suggestion)).filter(Boolean);
+  return { queries, items: unique(rows.map(node => item(node)).filter(Boolean), value => value.url) };
 }
 
 export function profile(json) {

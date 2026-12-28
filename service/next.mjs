@@ -55,13 +55,14 @@ function item(row) {
     url = origin + "/browse/" + target;
   } else return;
   const subtitle = text(card.shortBylineText || card.longBylineText || card.subtitle || column(1));
-  return { title, subtitle, kind, url, cover: cover(card.thumbnail || card.thumbnailRenderer) };
+  const time = text(video?.lengthText);
+  return { title, subtitle, kind, url, cover: cover(card.thumbnail || card.thumbnailRenderer), ...(seconds(time) && { time }) };
 }
 
 export function next(json) {
   const renderer = json?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer;
   let panel = json?.continuationContents?.playlistPanelContinuation;
-  let lyricsId = "", relatedId = "";
+  let lyricsId = "";
   for (const tab of list(renderer?.tabs)) {
     const data = tab?.tabRenderer;
     panel ??= data?.content?.musicQueueRenderer?.content?.playlistPanelRenderer;
@@ -70,40 +71,27 @@ export function next(json) {
     if (typeof key !== "string" || !/^[\w-]{1,512}(?:%3D|=){0,2}$/i.test(key)) continue;
     const type = pageType(browse);
     if (type === "MUSIC_PAGE_TYPE_TRACK_LYRICS" || key.startsWith("MPLYt_")) lyricsId = key;
-    if (type === "MUSIC_PAGE_TYPE_TRACK_RELATED" || key.startsWith("MPTRt_")) relatedId = key;
   }
   // A queue may intentionally repeat a song. Preserve server order and duplicates.
   const rows = list(panel?.contents).slice(0, 80);
   const queue = rows.map(item).filter(entry => entry?.kind === "track");
   const durations = new Map(rows.map(queued).filter(row => row?.videoId).map(row => [row.videoId, seconds(text(row.lengthText))]));
-  return { queue, durations, lyricsId, relatedId };
+  return { queue, durations, lyricsId };
 }
 
+/** The words of a song. `at` is when a line is sung, in milliseconds, or -1 when nobody timed it. */
 export function lyrics(json) {
   const contents = json?.contents;
   const timed = contents?.elementRenderer?.newElement?.type?.componentType?.model?.timedLyricsModel?.lyricsData;
   if (Array.isArray(timed?.timedLyricsData)) {
-    return {
-      lyrics: timed.timedLyricsData.map(line => text(line?.lyricLine)).join("\n").trim(),
-      lyricsSource: text(timed.sourceMessage),
-    };
+    const lines = timed.timedLyricsData.map(line => {
+      const start = line?.cueRange?.startTimeMilliseconds;
+      return { at: /^\d{1,9}$/.test(start) ? Number(start) : -1, text: text(line?.lyricLine) };
+    });
+    // One line without a time would break the order, so then the words simply scroll.
+    const usable = lines.every((line, i) => line.at >= 0 && (!i || line.at >= lines[i - 1].at));
+    return lines.filter(line => line.text).map(line => usable ? line : { ...line, at: -1 });
   }
   const shelf = list(contents?.sectionListRenderer?.contents).find(section => section?.musicDescriptionShelfRenderer)?.musicDescriptionShelfRenderer;
-  return { lyrics: text(shelf?.description), lyricsSource: text(shelf?.footer) || text(shelf) };
-}
-
-export function related(json) {
-  const items = [];
-  const seen = new Set();
-  for (const section of list(json?.contents?.sectionListRenderer?.contents)) {
-    const shelf = section?.musicCarouselShelfRenderer || section?.musicShelfRenderer;
-    for (const row of list(shelf?.contents)) {
-      const entry = item(row);
-      if (!entry || seen.has(entry.url)) continue;
-      seen.add(entry.url);
-      items.push(entry);
-      if (items.length === 80) return items;
-    }
-  }
-  return items;
+  return text(shelf?.description).split("\n").map(line => ({ at: -1, text: line.trim() })).filter(line => line.text);
 }

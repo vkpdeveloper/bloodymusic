@@ -55,25 +55,15 @@ fn queue_action(mut s: State, action: str, card: Card) -> bool {
             let _ = s.live.queue.remove(index) ?? return false
             true
         }
-        "raise" => {
-            if index == 0 || index == n { return false }
-            s.live.queue.swap(index, index - 1)
-            true
-        }
-        "lower" => {
-            if index + 1 >= n { return false }
-            s.live.queue.swap(index, index + 1)
-            true
-        }
-        "add" | "next" => {
+        "add" | "nextInQueue" => {
             if action == "add" && index < n { return false }
-            if action == "next" && id == s.live.videoId { return false }
+            if action == "nextInQueue" && id == s.live.videoId { return false }
             let item = if index < n {
                 s.live.queue.remove(index) ?? return false
             } else {
                 Item { title: card.name.clone(), subtitle: card.note.clone(), cover: card.cover.clone(), url: card.url.clone() }
             }
-            let target = if action == "next" {
+            let target = if action == "nextInQueue" {
                 if current == n { 0u64 } else if index < current { current } else { current + 1 }
             } else { s.live.queue.len() }
             s.live.queue.insert(target, move item) catch { std.NotFound {} => return false }
@@ -88,11 +78,11 @@ fn queue_action(mut s: State, action: str, card: Card) -> bool {
 }
 
 priv fn queue_fixture(id: str) -> Card {
-    Card { name: id.clone(), note: "Singer", cover: "thumb", url: "https://music.youtube.com/watch?list=one&v=$id" }
+    Card { name: id.clone(), kind: .Song, note: "Singer", url: "https://music.youtube.com/watch?list=one&v=$id" }
 }
 
-test "native queue edits keep the current song and the requested order" {
-    let s = demo()
+test "queue edits keep the current song and the requested order" {
+    let s = State {}
     let a = queue_fixture("aaaaaaaaaaa")
     let b = queue_fixture("bbbbbbbbbbb")
     let c = queue_fixture("ccc-ccc_ccc")
@@ -101,23 +91,18 @@ test "native queue edits keep the current song and the requested order" {
     assert queue_action(mut s, "add", c)
     assert queue_action(mut s, "add", a)
     assert !queue_action(mut s, "add", a)
-    assert queue_action(mut s, "next", a)
+    assert queue_action(mut s, "nextInQueue", a)
     assert s.live.queue.len() == 3 && s.live.queue[0].title == b.name && s.live.queue[1].title == a.name
-    assert queue_action(mut s, "lower", a)
-    assert s.live.queue[2].title == a.name
-    assert queue_action(mut s, "raise", a)
-    assert s.live.queue[1].title == a.name
     assert queue_action(mut s, "remove", a)
     assert s.live.queue.len() == 2 && s.live.queue[1].title == c.name
 }
 
-test "invalid watch links cannot enter the native queue" {
-    let s = demo()
-    s.connected = true
+test "invalid watch links cannot enter the queue" {
+    let s = State {}
     for url in ["https://music.youtube.com/watch?v=short", "https://music.youtube.com.evil.test/watch?v=aaaaaaaaaaa",
         "https://music.youtube.com/playlist?v=aaaaaaaaaaa", "https://music.youtube.com/watch?x=1#&v=aaaaaaaaaaa",
         "https://music.youtube.com/watch?v=aaaaaaaaaaa&v=bbbbbbbbbbb", "https://music.youtube.com/watch?v=abcdefghij!"] {
-        assert !queue_action(mut s, "add", Card { name: "Invalid", url: url.clone(), cover: "" })
+        assert !queue_action(mut s, "add", Card { name: "Invalid", kind: .Song, url: url.clone() })
     }
     assert s.pending.is_empty() && s.live.queue.is_empty()
 }

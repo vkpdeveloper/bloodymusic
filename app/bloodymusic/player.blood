@@ -59,7 +59,7 @@ fn player_command(mut player: Player, command: Command) -> bool {
             player.requested = if play_video(mut player, id, 0) { id.clone() } else { "" }
             return false
         }
-        "next" | "previous" | "ended" | "playShelf" => {
+        "next" | "previous" | "ended" | "play" => {
             player.requested = ""
             return false
         }
@@ -124,7 +124,7 @@ fn player_update(mut player: Player, mut data: Live) {
 }
 
 fn player_event(mut player: Player, mut s: State, move event: PlayerEvent) {
-    if event.ended && !player.event.ended { request(mut s, "ended") }
+    if event.ended && !player.event.ended { send(mut s, "ended") }
     if !event.error.is_empty() {
         let explained = s.live.videoId == player.opened && !s.live.error.is_empty()
         s.error = if explained { s.live.error.clone() } else { event.error.clone() }

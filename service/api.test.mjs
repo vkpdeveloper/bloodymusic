@@ -31,6 +31,10 @@ function app({ signed = true, answer = () => undefined, revision = 0 } = {}) {
       if (path === "/search" || path === "/music/get_search_suggestions") {
         return new Promise(resolve => pending.set(body.query || body.input, resolve));
       }
+      if (path === "/guide") {
+        return { items: [{ guideEntryRenderer: { formattedTitle: { simpleText: "First" },
+          navigationEndpoint: { browseEndpoint: { browseId: "VLfirst" } } } }] };
+      }
       if (body.browseId === "FEmusic_liked_playlists") {
         return { contents: [{ musicTwoRowItemRenderer: { title: "Playlist",
           navigationEndpoint: { browseEndpoint: { browseId: "VLabc123" } } } }] };
@@ -49,13 +53,14 @@ test("profile, sidebar and cached pages need no further requests, and playback s
   const first = catalog.snapshot();
   assert.equal(first.handle, "@listener");
   assert.equal(first.avatar, "https://yt3.ggpht.com/avatar");
-  assert.equal(first.playlists[0].url, site + "/playlist?list=abc123");
+  assert.deepEqual(first.playlists.map(({ url }) => url), [site + "/playlist?list=first", site + "/playlist?list=abc123"]);
+  assert.equal(first.settled, true);
   assert.equal(first.shelves[0].cards[0].title, "Example");
   const n = calls.length;
-  for (const action of ["library", "explore", "home"]) {
-    catalog.command(action, "");
+  for (const view of ["library", "explore", "home"]) {
+    catalog.command("open", site + (view === "home" ? "/" : "/" + view));
     await settle();
-    assert.equal(catalog.snapshot().view, action);
+    assert.equal(catalog.snapshot().view, view);
     assert.equal(catalog.snapshot().shelves.length, 1);
   }
   assert.equal(calls.length, n);
@@ -71,26 +76,71 @@ test("a guest never asks for account data", async () => {
   const { catalog, calls } = app({ signed: false });
   await settle();
   assert.equal(catalog.snapshot().account, "");
-  assert.deepEqual(calls.map(({ path, body }) => body.browseId ?? path), ["FEmusic_home", "FEmusic_explore"]);
+  assert.deepEqual(calls.map(({ path, body }) => body.browseId ?? path), ["FEmusic_home", "FEmusic_new_releases", "FEmusic_explore"]);
 });
 
-test("late searches and suggestions cannot replace newer results", async () => {
-  const { catalog, pending } = app();
-  for (const word of ["first", "last"]) catalog.command("search", word);
+const answer = (...titles) => ({ contents: titles.map((title, i) => ({ musicTwoRowItemRenderer: {
+  title, navigationEndpoint: { watchEndpoint: { videoId: title.padEnd(11, "0") } } } })) });
+const typed = (completion, ...titles) => ({ contents: [{ searchSuggestionsSectionRenderer: { contents: [
+  { searchSuggestionRenderer: { suggestion: { simpleText: completion } } }, ...answer(...titles).contents,
+] } }] });
+
+test("answers for older words are never shown", async () => {
+  const waiting = new Map();
+  const { catalog } = app({ answer: (path, body) => {
+    const words = body.query ?? body.input;
+    if (words) return new Promise(resolve => waiting.set(`${path === "/search" ? "search" : "suggest"} ${words}`, resolve));
+  } });
+  const names = () => catalog.snapshot().found.map(({ title }) => title);
   await settle();
-  pending.get("last")({});
+  catalog.command("find", "old");
+  catalog.command("find", "new");
   await settle();
-  pending.get("first")({});
+  waiting.get("suggest old")(typed("older", "Old"));
+  waiting.get("search old")(answer("Old"));
   await settle();
-  assert.equal(catalog.snapshot().heading, "last");
-  catalog.command("suggest", "old");
-  catalog.command("suggest", "");
+  assert.deepEqual([catalog.snapshot().query, names(), catalog.snapshot().finding], ["new", [], true]);
+  waiting.get("suggest new")(typed("new songs", "Newest"));
   await settle();
-  pending.get("old")({ contents: [{ searchSuggestionsSectionRenderer: { contents: [
-    { searchSuggestionRenderer: { suggestion: "Old suggestion" } },
-  ] } }] });
+  assert.deepEqual([names(), catalog.snapshot().completion], [["Newest"], "new songs"]);
+  waiting.get("search new")(answer("Best", "Newest"));
   await settle();
-  assert.equal(catalog.snapshot().suggestions.length, 0);
+  assert.deepEqual([names(), catalog.snapshot().finding], [["Best", "Newest"], false]);
+  // Typing the same words again needs no new search.
+  catalog.command("find", "");
+  assert.deepEqual(names(), []);
+  catalog.command("find", "old");
+  await settle();
+  assert.deepEqual(names(), ["Old"]);
+});
+
+test("a playlist plays from its name, and a song chosen meanwhile wins", async () => {
+  const waiting = [];
+  const { catalog } = app({ answer: (path, body) => body.browseId === "VLslow" ? new Promise(resolve => waiting.push(resolve)) : undefined });
+  await settle();
+  catalog.command("play", site + "/playlist?list=abc");
+  await settle();
+  assert.equal(catalog.snapshot().videoId, "sample00001");
+  assert.equal(catalog.snapshot().page, 1);
+  catalog.command("play", site + "/playlist?list=slow");
+  await settle();
+  catalog.command("open", site + "/watch?v=chosen00001");
+  waiting[0](answer("Late"));
+  await settle();
+  assert.equal(catalog.snapshot().videoId, "chosen00001");
+});
+
+test("a long playlist grows as one list", async () => {
+  const rows = (names, token) => [...answer(...names).contents,
+    ...(token ? [{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } }] : [])];
+  const { catalog } = app({ answer: (path, body) => body.browseId === "VLlong"
+    ? { contents: [{ musicPlaylistShelfRenderer: { contents: rows(["One"], "rest") } }] }
+    : body.continuation === "rest" && { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: rows(["Two", "Three"]) } }] } });
+  catalog.command("open", site + "/playlist?list=long");
+  await settle();
+  const { shelves, more } = catalog.snapshot();
+  assert.deepEqual(shelves.map(shelf => shelf.cards.map(card => card.title)), [["One", "Two", "Three"]]);
+  assert.equal(more, false);
 });
 
 test("Home loads its second batch by itself and the rest on request, on the same page", async () => {
@@ -108,9 +158,9 @@ test("Home loads its second batch by itself and the rest on request, on the same
   assert.equal(calls.filter(({ body }) => body.continuation === "three").length, 1);
   assert.equal(catalog.snapshot().page, 1);
   catalog.command("more");
-  // Going back shows everything that was loaded.
-  catalog.command("explore");
-  catalog.command("back");
+  // Coming back shows everything that was loaded.
+  catalog.command("open", site + "/explore");
+  catalog.command("home");
   await settle();
   assert.deepEqual(names(), ["One", "Two", "Three"]);
   assert.equal(calls.filter(({ body }) => body.continuation).length, 2);
@@ -121,17 +171,17 @@ test("each accepted navigation counts one page", async () => {
   const page = () => catalog.snapshot().page;
   assert.equal(page(), 5);
   await settle();
-  catalog.command("library", "albums");
+  catalog.command("open", site + "/library/albums");
   assert.equal(page(), 6);
   catalog.command("open", site + "/playlist?list=abc");
   assert.equal(page(), 7);
-  assert.equal(catalog.command("forward"), false);
-  assert.equal(catalog.command("mood", "Missing"), false);
+  assert.equal(catalog.command("open", site + "/library/unknown"), false);
+  // Looking something up, warming a page and playing one stay on the same page.
+  catalog.command("find", "word");
+  catalog.command("warm", site + "/playlist?list=other");
+  catalog.command("play", site + "/playlist?list=other");
   assert.equal(page(), 7);
-  catalog.command("back");
-  catalog.command("refresh");
-  assert.equal(page(), 9);
-  assert.equal(catalog.revision, 9);
+  assert.equal(catalog.revision, 7);
 });
 
 test("a lost connection is retried until the page loads, other failures are shown", async () => {
@@ -147,7 +197,7 @@ test("a lost connection is retried until the page loads, other failures are show
   assert.equal(catalog.snapshot().error, "");
   assert.equal(catalog.snapshot().page, 1);
   assert.equal(catalog.snapshot().shelves.length, 1);
-  catalog.command("charts");
+  catalog.command("open", site + "/charts");
   await settle();
   assert.match(catalog.snapshot().error, /Could not load this page/);
   assert.equal(catalog.snapshot().loading, false);

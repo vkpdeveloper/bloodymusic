@@ -29,7 +29,11 @@ function fixture(answers, { cookies = login, recovered = [cookie("SAPISID", "new
       const queue = options.method === "POST" ? answers : site;
       return (queue.length > 1 ? queue.shift() : queue[0])();
     },
-    recover: async () => { counts.recover++; return recovered; },
+    recover: async () => {
+      counts.recover++;
+      if (recovered instanceof Error) throw recovered;
+      return recovered;
+    },
     expired: () => { counts.expired++; },
     changed: () => { counts.changed++; },
   });
@@ -89,6 +93,14 @@ test("account requests are signed, guest requests carry no account and unknown p
   assert.equal(guest.session.signed, false);
   assert.equal(guest.calls[0].headers.Authorization, undefined);
   assert.equal(guest.calls[0].headers.Cookie, "SOCS=CAI");
+});
+
+test("asking as the phone app carries no account", async () => {
+  const { session, calls } = fixture([answer({ contents: [] })]);
+  await session.request("/browse", { browseId: "MPLYt_words" }, { phone: true });
+  const { headers, body } = calls[0];
+  assert.ok(!headers.Cookie && !headers.Authorization);
+  assert.equal(JSON.parse(body).context.client.clientName, "ANDROID_MUSIC");
 });
 
 test("rotated cookies are kept and saved, but not from an answer that refuses the login", async () => {
@@ -154,6 +166,12 @@ test("losing the network while renewing keeps the login for another try", async 
   await assert.rejects(session.request("/browse"), Offline);
   assert.equal(counts.expired, 0);
   assert.equal((await session.request("/browse")).ok, 1);
+});
+
+test("failing to read the profile, as when the app quits meanwhile, keeps the login", async () => {
+  const { session, counts } = fixture([answer(loggedOut)], { recovered: new Error("The browser closed early") });
+  await assert.rejects(session.request("/browse"), Offline);
+  assert.deepEqual([counts.recover, counts.expired, session.expired], [1, 0, false]);
 });
 
 test("the saved login is private, replaced whole, and encrypted when there is a keychain", async t => {
