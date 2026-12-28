@@ -1,8 +1,9 @@
 namespace bloodymusic
 
 /// Draws the app without a screen. Each step is a word, and `name.png` saves the picture:
-/// `signedout waiting expired loading welcome light`, `key.Down key.shift.Right`, `type.ve`,
-/// `move.X.Y click.X.Y right.X.Y down.X.Y drag.X.Y up.X.Y wheel.X.Y.DY`, `size.W.H`, `at.SECONDS`, `wait.MS`.
+/// `signedout waiting expired loading bungee trampoline slide flip light`, `key.Down key.shift.Right`, `type.ve`,
+/// Add `.late` to a flight to start with only a name, then use `profile` to supply the rest.
+/// `move.X.Y click.X.Y right.X.Y down.X.Y drag.X.Y up.X.Y wheel.X.Y.DY`, `size.W.H`, `moment.MS` (from takeoff), `at.SECONDS`, `wait.MS`.
 fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 4 {
@@ -17,7 +18,7 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
     defer sh.close()
     if !load_fonts(mut sh) { return 3 }
     let s = pretend()
-    for cover in ["c01", "c02", "c03", "c04", "c05", "c06", "c07", "c09", "c11", "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c22"] {
+    for cover in ["avatar", "c01", "c02", "c03", "c04", "c05", "c06", "c07", "c09", "c11", "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c22"] {
         let _ = s.covers.insert("$COVER$cover", Cover { bytes: std.sys.Fs.read("$ASSETS/pretend/covers/$cover.jpg") ?? return 3 })
     }
     let scene = ui.Scene.open<Msg>(256, w, h)
@@ -38,9 +39,19 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
             "wait" => frames(mut sh, mut scene, mut s, mut now, x.to_u64())
             "signedout" => { clear_personal(mut s) ; s.live = Live {} ; enter(mut s, .Choose) }
             "expired" => apply_live(mut s, Live { session: "expired" })
-            "waiting" => { s.live = Live {} ; enter(mut s, .Waiting) }
+            "waiting" => { s.browser = "Chrome" ; s.live = Live {} ; enter(mut s, .Waiting) }
             "loading" => { s.live = Live {} ; s.turn.play() ; enter(mut s, .Loading) }
-            "welcome" => { s.live = pretend().live ; enter(mut s, .Welcome) ; refresh_picture(mut s) }
+            "bungee" | "trampoline" | "slide" | "flip" => {
+                clear_personal(mut s)
+                enter(mut s, .Waiting)
+                s.browser = "Chrome"
+                if parts.len() > 1 && parts[1] == "late" {
+                    apply_live(mut s, Live { account: "Asha Rao" })
+                } else { fake_profile(mut s) }
+                s.arrival.way = match parts[0] { "bungee" => .Bungee, "trampoline" => .Trampoline, "slide" => .Slide, _ => .Flip }
+            }
+            "profile" => fake_profile(mut s)
+            "moment" => if s.arrival.start > 0 { now = s.arrival.start + x.to_u64() * 1_000_000 - 16_000_000 }
             "in" => { enter(mut s, .In) ; refresh_picture(mut s) }
             "light" => s.theme = .Light
             "calm" => { s.calm = true ; scene.prefer(.Reduced) }
@@ -80,6 +91,13 @@ fn snapshot() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.F
     0
 }
 
+priv fn fake_profile(mut s: State) {
+    let data = pretend().live.clone()
+    data.avatar = "${COVER}avatar"
+    data.position = 0.0
+    apply_live(mut s, move data)
+}
+
 priv fn frames(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, mut now: u64, ms: u64) needs { ui.WindowHost, std.sys.Clock } {
     for _ in 0..ms / 16 + 1 {
         now += 16_000_000
@@ -87,6 +105,7 @@ priv fn frames(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, mut no
         scene.input_with(mut s, .Tick { now_ns: now }, draw, on)
         while load_drawn_covers(mut sh, mut s) is .Unfinished {}
         let _ = follow_scroll(mut s, scene)
+        advance_arrival(mut sh, mut s, now)
         scene.invalidate()
         s.moving.set(false)
         let kind = scene.step_host_with(s, mut sh, draw)

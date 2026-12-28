@@ -120,13 +120,18 @@ fn names(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
                             seen = 1.0
                         }
                     }
-                    let (low, risen) = if live && i >= s.opened_at { rising(s, now, s.opened, i - s.opened_at, 26.0, 60.0, 20.0, 540.0) } else { (0.0f32, 1.0f32) }
+                    let (low, risen, dx, scale) = if live && s.arrival.active && i < s.arrival.names {
+                        entering_name(s.arrival, f, i, y)
+                    } else {
+                        let (offset, opacity) = if live && i >= s.opened_at { rising(s, now, s.opened, i - s.opened_at, 26.0, 60.0, 20.0, 540.0) } else { (0.0f32, 1.0f32) }
+                        (offset, opacity, 0.0f32, 1.0f32)
+                    }
                     let selected = live && s.sel == .Some(i)
                     v.stack_at("n", i, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: std.f32.max(0.0, y + shift + low) } }) { v =>
-                        name(mut v, s, f, p, i, card, selected, seen * risen, if under_song { 30.0 * gone } else { 0.0 })
+                        name(mut v, s, Frame { name: f.name * scale, ..f }, p, i, card, selected, seen * risen, if under_song { 30.0 * gone } else { -dx })
                     }
                 }
-                if live { drop(mut v, s, p, s.drops[0], 1, f.g / 2.0 - 3.0, on) }
+                if live { drop(mut v, s, p, s.drops[0], 1, f.g / 2.0 - 3.0, if s.arrival.active && s.arrival.music < 620.0 { .None } else { on }) }
             }
         }
     }
@@ -138,21 +143,17 @@ priv fn name(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, i: u64, card: Card
     let open = s.place is .Home && !s.open
     let plays = !card.url.is_empty()
     let on = v.spring("on", if selected { 1.0 } else { 0.0 }, QUICK)
-    let lit = v.spring("lit", if s.sel is .Some(_) && open && !selected && !(card.kind is .Waiting) { 0.42 } else { 1.0 }, TOUCH)
+    let lit = v.spring("lit", if s.sel is .Some(_) && open && !selected { 0.42 } else { 1.0 }, TOUCH)
     let slide = if plays { on * f.name_h * 0.69 } else { 0.0 }
     v.stack("row", ui.Box { h: px(f.name_h), style: v.style(ui.Style { opacity: clear(p, seen * lit) }) }) { v =>
-        if open && !(card.kind is .Waiting) {
+        if open {
             v.on_click(.Press(i))
             v.describe(if selected { ui.SELECTED } else { 0 }, card.name)
         }
         let x = std.f32.max(0.0, f.g - left)
         let w = f.col - f.g - slide
         at(mut v, "t", x + slide, 0.0, w, f.name_h, ui.Style {}) { v =>
-            let color = if card.kind is .Waiting { p.dim } else { p.text }
-            let face = face_for(card.name, TITLE)
-            // Signing in must be readable in full at any width.
-            let size = if s.gate is .In { f.name } else { f.name * std.f32.min(1.0, w / (v.measure_text(card.name, ui.Font.sized(f.name, face)) + 2.0)) }
-            words(mut v, "w", card.name, w, f.name_h, type_of(size, face, color))
+            words(mut v, "w", card.name, w, f.name_h, type_of(f.name, face_for(card.name, TITLE), p.text))
         }
         if plays && on > 0.01 {
             let size = f.name * 0.6 * mix(0.6, 1.0, on)

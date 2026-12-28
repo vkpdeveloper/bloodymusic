@@ -39,11 +39,11 @@ export function encode(data) {
 export function desktop(line) {
   // The native host writes one line to stdin. This key never reaches a web page,
   // browser argument, URL or file. Each launch has a different loopback listener.
-  const match = /^([012])([1-9]\d{3,4})\.([0-9a-f]{64})\n$/.exec(line);
+  const match = /^([01])([1-9]\d{3,4})\.([0-9a-f]{64})\n$/.exec(line);
   if (!match || Number(match[2]) < 1024 || Number(match[2]) > 65535) throw new Error("Invalid session");
   const [, mode, port, key] = match;
   return {
-    mode: ["resume", "signin", "browse"][mode],
+    mode: ["resume", "signin"][mode],
     // "{}" waits up to a second for a command. A snapshot is answered at once.
     async sync(body) {
       const response = await fetch(`http://127.0.0.1:${port}/sync`, {
@@ -68,8 +68,6 @@ export async function run({ mode, sync }, {
 
   let user, vault, audio, session, catalog, work, reading, last;
   let status = { session: "waiting" };
-  let pages = 0;
-  let expired = false;
   const artwork = openCovers({ changed });
   const saveSession = () => vault.save(session.saved);
 
@@ -93,21 +91,10 @@ export async function run({ mode, sync }, {
     return reading;
   }
 
-  // Closes the current catalog. The new one continues its page numbers.
   function connect(next) {
-    pages = catalog?.revision ?? pages;
-    catalog?.close();
     session = next;
-    catalog = openCatalog({ signed: next.signed, request: (...args) => next.request(...args) }, { changed, revision: pages, retry });
+    catalog = openCatalog({ request: (...args) => next.request(...args) }, { changed, retry });
     changed();
-  }
-
-  async function guest(lost = false) {
-    const next = new Session({}, { transport });
-    // Later batches of a page only load for the visitor who got the first, so settle that before Home.
-    await next.refresh().catch(() => {});
-    expired = lost;
-    connect(next);
   }
 
   function account(saved) {
@@ -121,9 +108,8 @@ export async function run({ mode, sync }, {
       expired: () => {
         if (session !== next) return;
         user.forget();
-        vault.clear().catch(() => {});
-        vault = openStore(user.session);
-        begin(() => guest(true));
+        // The desktop stops this helper when it sees the final update.
+        vault.clear().catch(() => {}).then(() => finish({ session: "expired" }));
       },
     });
     return next;
@@ -166,18 +152,17 @@ export async function run({ mode, sync }, {
     } catch (error) {
       if (!(error instanceof Rejected)) throw error;
       user.forget();
-      await guest(true);
+      finish({ session: "expired" });
     }
   }
 
   async function openLogin() {
     const file = executable();
     if (!file) return;
-    pages = catalog?.revision ?? pages;
-    catalog?.close();
-    catalog = undefined;
-    session = undefined;
-    show({ session: "login" });
+    const name = file.split(/[\\/]/).at(-1);
+    const browser = /chromium/i.test(name) || /chromium[\\/]application/i.test(file) ? "Chromium"
+      : /edge/i.test(name) ? "Edge" : /brave/i.test(name) ? "Brave" : "Chrome";
+    show({ session: "login", browser });
     const problem = await login(file, user.directory, { signal: stopped });
     if (stopped.aborted) return;
     show({ session: "waiting" });
@@ -222,8 +207,6 @@ export async function run({ mode, sync }, {
         await Promise.allSettled([previous, reading]);
         await signOut();
       });
-    } else if (action === "signin") {
-      if (!work && !session?.signed) begin(openLogin);
     } else if (action === "look") {
       artwork.look(value);
       changed();
@@ -250,10 +233,7 @@ export async function run({ mode, sync }, {
     if (last) return JSON.stringify(last);
     let next;
     let covers = [];
-    if (expired) {
-      expired = false;
-      next = JSON.stringify({ session: "expired" });
-    } else if (catalog) {
+    if (catalog) {
       prepare();
       const data = catalog.snapshot();
       const info = audio.info(data.videoId);
@@ -277,7 +257,7 @@ export async function run({ mode, sync }, {
       return;
     }
     audio = await openAudio();
-    begin({ resume, signin: openLogin, browse: () => guest() }[mode]);
+    begin({ resume, signin: openLogin }[mode]);
 
     let poll;
     let unread = false;

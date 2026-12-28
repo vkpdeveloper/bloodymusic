@@ -12,7 +12,7 @@ enum Kind {
     Label, Fact
     // A search made earlier.
     Past
-    SignIn, Guest, Waiting, Cancel, Theme, Keys, SignOut
+    Theme, Keys, SignOut
 }
 
 struct Card {
@@ -35,7 +35,7 @@ enum Tab { Lyrics, Next }
 
 /// How far the listener is with signing in. Only `In` shows music.
 @derive(Copy, Eq)
-enum Gate { Loading, Choose, Waiting, Welcome, In }
+enum Gate { Loading, Choose, Waiting, In }
 
 @derive(Copy, Eq)
 enum Theme { System, Dark, Light }
@@ -65,7 +65,11 @@ struct State {
     error: str = ""
 
     gate: Gate = .Loading
-    expired: bool = false
+    browser: str = ""
+    button: Cue = Cue {}
+    pressing: bool = false
+    arrival: Arrival = Arrival {}
+    disc: Disc = Disc {}
     theme: Theme = .System
     // What the system asks for: its own theme, and less motion.
     system_light: bool = false
@@ -164,7 +168,7 @@ enum Msg {
     Find, OpenTab(Tab), Song, Back, Account
     Toggle, Step(bool), Shuffle, Repeat, Volume(f32)
     Pull(f32, f32), Release, Line(u64)
-    SetTheme(Theme), Reveal(f32), Wake
+    SetTheme(Theme), Reveal(f32), Wake, SignIn
 }
 
 const ROOT: str = "root"
@@ -187,7 +191,7 @@ fn playing(s: State, card: Card) -> bool {
     !card.url.is_empty() && card.url == s.from
 }
 
-priv fn pressable(card: Card) -> bool { !(card.kind is .Label | .Fact | .Waiting) }
+priv fn pressable(card: Card) -> bool { !(card.kind is .Label | .Fact) }
 
 fn send(mut s: State, action: str, value: str = "") {
     if s.pending.len() < 32 { s.pending.push(Command { action: action.clone(), value: value.clone() }) }
@@ -198,15 +202,10 @@ fn send(mut s: State, action: str, value: str = "") {
 fn list_names(mut s: State) {
     let was = s.names.len()
     let kept = if s.place is .Home && !s.open && s.sel is .Some(i) && i < was { s.names[i].name.clone() } else { "" }
-    s.names = match s.gate {
-        .Loading | .Welcome => []
-        .Choose => [Card { name: if s.expired { "Sign in again" } else { "Sign in" }, kind: .SignIn }, Card { name: "Listen without signing in", kind: .Guest }]
-        .Waiting => [Card { name: "Finish in your browser", kind: .Waiting }, Card { name: "Cancel", kind: .Cancel }]
-        .In => home_names(s)
-    }
-    if s.names.len() > was && was > 0 && s.gate is .In {
+    s.names = if s.gate is .In { home_names(s) } else { [] }
+    if s.names.len() > was && was > 0 && !in_air(s) {
         // Names that have not been drawn yet still rise with the rest.
-        if s.opened.seen.get() == s.opened.n { s.opened_at = std.num.min(was, 2) }
+        if s.opened.seen.get() == s.opened.n { s.opened_at = was }
         s.opened.play()
     }
     if !kept.is_empty() {
@@ -221,11 +220,6 @@ fn page(name: str, url: str, cover: str = "") -> Card {
 
 priv fn home_names(s: State) -> Vec<Card> {
     let names = [page("For you", HOME_URL, s.page_covers.lookup(HOME_URL) ?? ""), page("New releases", NEW_URL, s.page_covers.lookup(NEW_URL) ?? "")]
-    if s.live.account.is_empty() {
-        names.push(page("Explore", EXPLORE_URL, s.page_covers.lookup(EXPLORE_URL) ?? ""))
-        names.push(Card { name: "Sign in", kind: .SignIn })
-        return names
-    }
     for item in s.live.playlists { names.push(live_card(item)) }
     // These come last, so they wait until the playlists above them are known.
     if s.live.settled {
@@ -236,16 +230,25 @@ priv fn home_names(s: State) -> Vec<Card> {
 }
 
 fn enter(mut s: State, gate: Gate) {
+    if gate is .Waiting || s.gate is .Waiting && gate is .Choose { s.button.play() }
+    if gate is .Choose { s.browser = "" }
+    s.pressing = false
+    s.arrival = Arrival {}
     s.gate = gate
     s.place = .Home
     s.open = false
     s.trail.clear()
     s.turned = ""
-    s.name = if gate is .Welcome { s.live.account.clone() } else { "" }
+    s.name = ""
     s.sel = .None
     s.look = ""
     list_names(mut s)
-    if !(gate is .In) { s.sel = first_row(s) }
+    s.first = 0
+    s.scrolled = 0.0
+    s.moves += 1
+    s.acting = false
+    s.confirm = false
+    s.bend = .None
     s.opened_at = 0
     s.opened.play()
     s.turn.play()
@@ -321,7 +324,7 @@ fn show(mut s: State, cover: str, forward: bool) {
 }
 
 priv fn wanted_picture(s: State) -> str {
-    if s.gate is .Welcome || (s.place is .Account && !s.open) { return s.live.avatar.clone() }
+    if s.place is .Account && !s.open { return s.live.avatar.clone() }
     if !(s.gate is .In) { return "" }
     // On a phone-sized window the picture sits beside the playing song, and is always its cover.
     let looking = !s.open && !s.look.is_empty() && !s.view.get().phone
@@ -334,6 +337,7 @@ priv fn wanted_picture(s: State) -> str {
 fn refresh_picture(mut s: State, forward: bool = true) {
     let key = wanted_picture(s)
     if s.pictures.len() > 0 && s.pictures[s.pictures.len() - 1].key == key { return }
+    if in_air(s) { s.pictures.clear() }
     s.pictures.push(Picture { key: move key, down: forward })
     if s.pictures.len() > 4 { let _ = s.pictures.remove(0) catch { std.NotFound {} => return } }
 }
@@ -631,21 +635,6 @@ priv fn press(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
             s.field.set(card.name)
             find_rows(mut s, mut cmds)
         }
-        .SignIn => {
-            s.error = ""
-            enter(mut s, .Waiting)
-            send(mut s, "signin")
-        }
-        .Guest => {
-            s.expired = false
-            s.error = ""
-            enter(mut s, .In)
-            send(mut s, "guest")
-        }
-        .Cancel => {
-            enter(mut s, .Choose)
-            send(mut s, "cancel")
-        }
         .Theme => set_theme(mut s, match s.theme { .System => .Dark, .Dark => .Light, .Light => .System })
         .Keys => open_keys(mut s)
         .SignOut => {
@@ -653,7 +642,7 @@ priv fn press(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
             s.confirm = !s.confirm
             account_rows(mut s)
         }
-        .Label | .Fact | .Waiting => ()
+        .Label | .Fact => ()
     }
 }
 
@@ -665,7 +654,17 @@ priv fn set_theme(mut s: State, theme: Theme) {
 fn is_light(s: State) -> bool { s.theme is .Light || (s.theme is .System && s.system_light) }
 
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(s.gate is .In) {
+        match msg {
+            .SignIn => sign_in(mut s)
+            .Key(key, mods) => if !mods.cmd && !mods.shift && !mods.ctrl && !mods.opt && (key is .Enter | .Space || key is .Escape && s.gate is .Waiting) { sign_in(mut s) }
+            _ => ()
+        }
+        return move cmds
+    }
+    if in_air(s) { return move cmds }
     match move msg {
+        .SignIn => ()
         .Point(i) => {
             s.keys = false
             if i < listed(s).len() && pressable(listed(s)[i]) { pick(mut s, .Some(i), mut cmds) }

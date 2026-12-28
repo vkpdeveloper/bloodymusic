@@ -190,7 +190,7 @@ static int start_node(int input) {
 #endif
 
 uint64_t bm_service(const uint8_t *pair, uint64_t len, uint64_t mode) {
-    if (mode > 2 || !valid_pair(pair, len)) return 0;
+    if (mode > 1 || !valid_pair(pair, len)) return 0;
     // The whole line fits in an empty pipe. Close the writer before spawn for immediate EOF.
     uint8_t line[72];
     line[0] = (uint8_t)('0' + mode);

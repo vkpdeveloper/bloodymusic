@@ -59,7 +59,7 @@ function fixture({ mode = "resume", remembered = false, session, cookies = login
       save: async value => { assert.ok(value.cookies.length); f.events.push("save"); },
       clear: async () => { f.events.push("clear"); if (f.stuck) throw new Error("locked"); },
     }),
-    find: () => f.missing ? null : "/browser",
+    find: () => f.missing ? null : f.executable ?? "/usr/bin/microsoft-edge",
     login: async (_, directory, options) => {
       f.events.push("login");
       assert.equal(directory, user.directory);
@@ -112,8 +112,20 @@ test("a new user stays idle, and sign-in needs no extra step", async () => {
   await f.until(loaded);
   f.quit();
   await running;
+  assert.equal(f.updates[0].browser, "Edge");
   assert.deepEqual([...new Set(f.updates.map(({ session }) => session))], ["login", "waiting", undefined]);
   assert.deepEqual(f.events.slice(0, 4), ["login", "read", "remember", "save"]);
+});
+
+test("the sign-in button gets the browser name without its path", async () => {
+  for (const [executable, browser] of [
+    ["/usr/bin/google-chrome-stable", "Chrome"], ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Edge"],
+    ["/usr/bin/brave-browser", "Brave"], ["C:\\Chromium\\Application\\chrome.exe", "Chromium"],
+  ]) {
+    const f = Object.assign(fixture({ mode: "signin", cookies: [] }), { executable });
+    await f.start();
+    assert.deepEqual(f.updates[0], { session: "login", browser });
+  }
 });
 
 test("a window closed without a login, a refused login and a missing browser are explained", async () => {
@@ -146,21 +158,16 @@ test("being offline never signs anyone out", async () => {
   }
 });
 
-test("an expired login is reported once, forgotten, and leaves a working guest page", async () => {
+test("an expired login is forgotten and ends the session", async () => {
   const f = fixture({ session: saved, remembered: true, cookies: [] });
   f.site = "out";
-  // Guests get this answer too, together with the content.
   f.api = () => ({ ...loggedOut, contents: [song] });
   const running = f.start();
   await f.until(({ session }) => session === "expired");
-  const page = await f.until(update => loaded(update) && !update.account && update.shelves.length);
-  assert.equal(page.audio, "http://127.0.0.1:9/key/");
-  f.send("signin");
-  await f.until(({ session }) => session === "closed");
   await running;
   assert.equal(f.updates.filter(({ session }) => session === "expired").length, 1);
   assert.equal(f.user.remembered, false);
-  assert.deepEqual(f.events.filter(event => /read|clear|login/.test(event)), ["read", "clear", "login", "read"]);
+  assert.deepEqual(f.events.filter(event => /read|clear|login/.test(event)), ["read", "clear"]);
 });
 
 test("signing out removes the saved login and the browser profile, and says when it could not", async () => {
@@ -175,8 +182,8 @@ test("signing out removes the saved login and the browser profile, and says when
   }
 });
 
-test("a guest needs no browser and commands never wait for the network", async () => {
-  const f = Object.assign(fixture({ mode: "browse" }), { missing: true, site: "out", info: { duration: 12 } });
+test("play commands never wait for the network", async () => {
+  const f = Object.assign(fixture({ session: saved }), { missing: true, info: { duration: 12 } });
   const running = f.start();
   await f.until(loaded);
   f.api = () => new Promise(() => {});
@@ -193,8 +200,7 @@ test("a guest needs no browser and commands never wait for the network", async (
 });
 
 test("a result is sent at once although the app read the last update unnoticed", async () => {
-  const f = fixture({ mode: "browse" });
-  f.site = "out";
+  const f = fixture({ session: saved });
   const running = f.start();
   await f.until(loaded);
   f.api = async () => { await delay(30); return { contents: [song] }; };
@@ -255,7 +261,7 @@ test("updates stay within the app's limits", () => {
 
 test("only native loopback endpoints with per-launch credentials can be used", async t => {
   const key = "b".repeat(64);
-  for (const invalid of ["", "10", "1101", "065536", "31234", "01234@evil.invalid"]) {
+  for (const invalid of ["", "10", "1101", "065536", "21234", "31234", "01234@evil.invalid"]) {
     assert.throws(() => desktop(`${invalid}.${key}\n`));
   }
   const client = desktop(`154321.${key}\n`);

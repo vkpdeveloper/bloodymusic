@@ -38,17 +38,17 @@ priv fn part(mut c: ui.canvas.Ctx, wave: Wave, w: f32, from: f32, to: f32, ink: 
 }
 
 /// The line is a string: play and it rings, drag it and it bends.
-fn string(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
+fn string(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, released: f32 = -1.0) {
     let known = !s.live.videoId.is_empty()
     let k = if s.bend is .Some((at, _)) { at } else { spot(s) }
-    let t = s.ring.ms(s, v.now_ns, 2100.0) / 1000.0
+    let t = if released >= 0.0 { released + 0.131 } else { s.ring.ms(s, v.now_ns, 2100.0) / 1000.0 }
     let rings = t < 2.1 && s.bend is .None
     let y = f.h - FOOT
     let knob: f32 = 0.0
     if rings || s.bend is .Some(_) {
         let waves: [f32; 16] = [0.0; 16]
         if rings {
-            let (at, pull) = (s.ring_x, s.ring_pull)
+            let (at, pull) = if released >= 0.0 { (0.5f32, -26.0f32) } else { (s.ring_x, s.ring_pull) }
             for i in 0u64..16 {
                 let n = (i + 1).to_f32()
                 let size = 2.0 * pull / (n * n * PI * PI * at * (1.0 - at)) * std.f32.sin(n * PI * at)
@@ -94,27 +94,30 @@ fn strip(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
     let hover = v.spring("hover", if !f.phone && known && v.hover_within(root_id().child("strip").child("b")) { 1.0 } else { 0.0 }, QUICK)
     v.stack("strip", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top } }) { v => v.stack("b", ui.Box { h: px(h), style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.on_click(.Wake)
-        let right = f.w - if f.phone { 16.0 } else { f.g }
-        if f.phone {
-            if known { go(mut v, right - 44.0, 9.0, 44.0, 13.0, paused, s, p) }
-            right -= 54.0
-        } else if known { go(mut v, f.g, 9.0, 30.0, 0.0, paused, s, p) }
-        if !s.live.account.is_empty() {
-            avatar(mut v, s, p, right - 26.0, 18.0)
-            right -= if f.phone { 36.0 } else { 52.0 }
+        let right = avatar_x(f) - 13.0
+        if !s.arrival.active || s.arrival.t >= s.arrival.current.end {
+            avatar(mut v, s, p, right, avatar_y(f) - top - 13.0)
+        }
+        right -= if f.phone { 6.0 } else { 26.0 }
+        if known {
+            if f.phone {
+                go(mut v, right - 44.0, 9.0, 44.0, 13.0, paused, s, p)
+                right -= 54.0
+            } else { go(mut v, f.g, 9.0, 30.0, 0.0, paused, s, p) }
         }
         if !f.phone {
             let time = type_of(14.0, REGULAR, p.dim)
             let at_now = if s.bend is .Some((k, _)) { k.to_f64() * s.live.duration } else { s.live.position }
             if known {
-                at(mut v, "time", right - 100.0, 9.0, 100.0, 44.0, ui.Style {}) { v =>
+                let seen = strip_in(s, 0.0)
+                at(mut v, "time", right - 100.0 + 34.0 * (1.0 - seen), 9.0, 100.0, 44.0, ui.Style { opacity: clear(p, seen) }) { v =>
                     words(mut v, "w", "${clock(at_now)} / ${clock(s.live.duration)}", 100.0, 44.0, ui.Style { font: ui.Font.aligned(14.0, REGULAR, .Right), ..time })
                 }
                 right -= 126.0
-                right = word(mut v, p, "Up next", .OpenTab(.Next), s.open && s.tab is .Next, right, 9.0, 44.0)
-                right = word(mut v, p, "Lyrics", .OpenTab(.Lyrics), s.open && s.tab is .Lyrics, right, 9.0, 44.0)
+                right = word(mut v, p, "Up next", .OpenTab(.Next), s.open && s.tab is .Next, right, 9.0, 44.0, strip_in(s, 1.0))
+                right = word(mut v, p, "Lyrics", .OpenTab(.Lyrics), s.open && s.tab is .Lyrics, right, 9.0, 44.0, strip_in(s, 2.0))
             }
-            if !s.open { right = word(mut v, p, "Search", .Find, s.place is .Find, right, 9.0, 44.0) }
+            if !s.open { right = word(mut v, p, "Search", .Find, s.place is .Find, right, 9.0, 44.0, strip_in(s, if known { 3.0 } else { 0.0 })) }
         }
         if known { right = volume(mut v, s, f, p, right, hover) }
         let left = if f.phone { v.spring("left", if s.open || s.place is .Account { f.g } else { f.g + 52.0 }, SLOW) } else { f.g + 42.0 }
@@ -137,7 +140,8 @@ fn strip(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
 }
 
 priv fn go(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, inset: f32, k: f32, s: State, p: Ink) {
-    at(mut v, "go", x, y, w, 44.0, ui.Style {}) { v =>
+    let seen = strip_in(s, if s.view.get().phone { 0.0 } else { 5.0 })
+    at(mut v, "go", x + 34.0 * (1.0 - seen), y, w, 44.0, ui.Style { opacity: clear(p, seen) }) { v =>
         v.on_click(.Toggle)
         v.describe(0, if s.live.playing { "Pause" } else { "Play" })
         at(mut v, "i", inset, 13.0, 18.0, 18.0, ui.Style {}) { v => play_mark(mut v, "m", 18.0, k, p.text) }
@@ -145,10 +149,10 @@ priv fn go(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, inset: f32, k: f32, s: S
 }
 
 /// A word that leads somewhere. Returns the right edge for the word before it.
-fn word(mut v: ui.View<Msg>, p: Ink, text: str, move msg: Msg, on: bool, right: f32, y: f32, h: f32) -> f32 {
+fn word(mut v: ui.View<Msg>, p: Ink, text: str, move msg: Msg, on: bool, right: f32, y: f32, h: f32, seen: f32 = 1.0) -> f32 {
     let font = ui.Font.sized(15.0, REGULAR)
     let w = v.measure_text(text, font) + 2.0
-    at(mut v, text, right - w, y, w, h, ui.Style {}) { v =>
+    at(mut v, text, right - w + 34.0 * (1.0 - seen), y, w, h, ui.Style { opacity: clear(p, seen) }) { v =>
         v.on_click(msg.clone())
         v.describe(if on { ui.SELECTED } else { 0 }, text)
         let lit = v.spring("lit", if on || v.is_hovered(v.scope_id()) { 1.0 } else { 0.0 }, TOUCH)
@@ -192,7 +196,8 @@ priv fn volume(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, right: f32, hove
 
 /// The song and artist. The next song pushes the last one out.
 priv fn say(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, x: f32, w: f32) {
-    at(mut v, "say", x, 9.0, w, 44.0, ui.Style { clip_children: true }) { v =>
+    let seen = strip_in(s, if f.phone { 1.0 } else { 4.0 })
+    at(mut v, "say", x + 34.0 * (1.0 - seen), 9.0, w, 44.0, ui.Style { clip_children: true, opacity: clear(p, seen) }) { v =>
         if !s.error.is_empty() {
             words(mut v, "error", s.error, w, 44.0, type_of(15.0, REGULAR, p.dim))
             return
@@ -200,7 +205,7 @@ priv fn say(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink, x: f32, w: f32) {
         if s.live.videoId.is_empty() { return }
         v.on_click(.Song)
         v.describe(0, if s.open { "Close the song" } else { "Open the song" })
-        let k = settle(s.say.ms(s, v.now_ns, 540.0), 540.0)
+        let k = if s.arrival.active { 1.0 } else { settle(s.say.ms(s, v.now_ns, 540.0), 540.0) }
         let way: f32 = if s.forward { 44.0 } else { -44.0 }
         // The first line can move above the box, so the box is cut from the bottom.
         if k < 1.0 { said(mut v, "was", s.was_title, s.was_artist, f, p, w, -way * k, 1.0 - k) }

@@ -2,7 +2,7 @@
 
 A native YouTube Music desktop client built with [Blood](https://blood-lang.org/) for Windows, Linux and macOS on Apple silicon and Intel.
 
-Sign in with Google once in your browser. After that, your library, Home feed, search and playlists load in the app and music plays inside it. The browser closes and stays closed. You can also search and play as a guest.
+Sign in with Google once in your browser. After that, your library, Home feed, search and playlists load in the app and music plays inside it. The browser closes and stays closed.
 
 ## Get the app
 
@@ -16,7 +16,7 @@ These are development builds. The Mac app uses an ad hoc signature and is not no
 
 ## Sign in
 
-You need Google Chrome, Microsoft Edge, Brave or Chromium for this step. Listening as a guest needs no browser.
+You need Google Chrome, Microsoft Edge, Brave or Chromium for this step.
 
 1. Choose **Sign in** in Bloody Music. A browser window opens with its own profile, separate from the one you normally use.
 2. Sign in to YouTube Music with your Google account. The window closes by itself and your music appears in the app.
@@ -25,7 +25,7 @@ Your login is saved on this device, so the next launch goes straight to your mus
 
 ## Use it
 
-Start typing anywhere to search, or paste a YouTube Music link. Move with the arrow keys, press Enter to open or play, and Esc to go back. Right-click a song, or press the right arrow on it, for its actions. Press Tab to go from the list to the lyrics and to what plays next. Drag the line at the bottom to seek.
+Once signed in, start typing to search, or paste a YouTube Music link. Move with the arrow keys, press Enter to open or play, and Esc to go back. Right-click a song, or press the right arrow on it, for its actions. Press Tab to go from the list to the lyrics and to what plays next. Drag the line at the bottom to seek.
 
 Press `?` for every key. The theme follows your system until you choose one on your account page. Lyrics depend on what YouTube Music has for the song.
 

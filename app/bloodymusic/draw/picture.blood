@@ -2,9 +2,9 @@ namespace bloodymusic
 
 /// The one picture. A new cover wipes in over the last from the side the listener is moving to.
 fn picture(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
-    if s.pictures.is_empty() || s.gate is .Loading | .Choose | .Waiting { return }
+    if s.pictures.is_empty() { return }
     let now = v.now_ns
-    let person = s.gate is .Welcome || (s.place is .Account && !s.open)
+    let person = s.place is .Account && !s.open
     let song = s.open || (f.phone && person)
     if f.phone && !song && s.live.videoId.is_empty() { return }
     let size = v.spring("size", if song { f.big } else { f.small }, SLOW)
@@ -12,8 +12,15 @@ fn picture(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
     let y = v.spring("y", if f.phone { if person { 112.0 } else if song { 92.0 } else { f.h - 51.0 } } else { 40.0 }, SLOW)
     let still = !s.live.videoId.is_empty() && !s.live.playing && s.look.is_empty() && s.gate is .In && !person && !f.phone
     let scale = v.spring("scale", if still { 0.95 } else { 1.0 }, SOFT) * mix(0.93, 1.0, spring_back(s.say.ms(s, now, 620.0), 620.0))
-    let side = size * scale
-    at(mut v, "picture", x + (size - side) / 2.0, y + (size - side) / 2.0, side, side, ui.Style { radius: if f.phone && !song { 3.0 } else { 4.0 }, clip_children: true }) { v =>
+    let flip = s.arrival.active && s.arrival.way is .Flip && !f.phone
+    let lift = if s.arrival.active && !flip && !f.phone { settle(s.arrival.music - 120.0, 760.0) } else { 1.0 }
+    let opacity = if flip { settle(s.arrival.music - 60.0, 1000.0) } else if f.phone { strip_in(s, 2.0) } else { 1.0 }
+    let depth = if flip { 1100.0 / (1100.0 + 620.0 * (1.0 - opacity)) } else { 1.0 }
+    let side = size * scale * depth
+    let wide = if flip { side * std.f32.cos(radians(-38.0 * (1.0 - opacity))) } else { side }
+    let dx = if f.phone { 34.0 * (1.0 - opacity) } else { 0.0 }
+    let dy = if f.phone { 0.0 } else { 60.0 * (1.0 - lift) }
+    at(mut v, "picture", x + (size - wide) / 2.0 + dx, y + (size - side) / 2.0 + dy, wide, side, ui.Style { opacity: clear(p, opacity), radius: if f.phone && !song { 3.0 } else { 4.0 }, clip_children: true }) { v =>
         if !s.live.videoId.is_empty() {
             v.on_click(.Song)
             v.describe(0, if s.open { "Close the song" } else { "Open the song" })
@@ -29,20 +36,19 @@ fn picture(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
         for i in first..s.pictures.len() {
             let .Some(pic) = s.pictures.get_view(i) else { continue }
             let art = show_cover(s, pic.key, side)
-            let late = cover_late(s, pic, now)
-            if i == last && i > 0 && art.is_none() && !late && !pic.key.is_empty() { continue }
+            if i == last && i > 0 && art.is_none() && !pic.key.is_empty() && !cover_late(s, pic, now) { continue }
             if pic.start.get() == 0 { pic.start.set(now) }
             let t = ((now - std.num.min(now, pic.start.get())).to_f64() / 1_000_000.0).to_f32()
             let k = if s.calm || i == first { 1.0 } else { settle(t, 380.0) }
             if k < 1.0 { s.moving.set(true) }
             let shift = 0.14 * side * (1.0 - k)
-            let high = side * k
+            let high = side * k * lift
             v.stack_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: if pic.down { side - high } else { 0.0 } } }) { v =>
                 // Lined up with the bottom edge, so a part above the opening is cut away.
-                v.row("open", ui.Box { w: px(side), h: px(high), align: .End, style: v.style(ui.Style { clip_children: true }) }) { v =>
-                    v.stack("art", ui.Box { w: px(side), h: px(if pic.down { side - shift } else { high + shift }) }) { v =>
+                v.row("open", ui.Box { w: px(wide), h: px(high), align: .End, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                    v.stack("art", ui.Box { w: px(wide), h: px(if pic.down { side - shift } else { high + shift }) }) { v =>
                         if art.is_none() { no_cover(mut v, side, p) } else {
-                            v.image("i", ui.Size { w: side, h: side }, art)
+                            v.image("i", ui.Size { w: wide, h: side }, art)
                             v.decorative()
                         }
                     }

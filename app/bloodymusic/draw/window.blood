@@ -7,25 +7,26 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack(ROOT, ui.Box { h: .Fill }) { v =>
         let p = inks(v.spring("light", if is_light(s) { 1.0 } else { 0.0 }, SOFT))
         v.rect("back", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.back) }) })
-        if s.gate is .Loading { at(mut v, "start", 0.0, f.head_y, f.col, f.h - FOOT - f.head_y, ui.Style {}) { v => quiet_lines(mut v, s, f, p, s.turn, f.col) } }
-        names(mut v, s, f, p)
-        list(mut v, s, f, p)
-        song(mut v, s, f, p)
-        heading(mut v, s, f, p)
-        corner(mut v, s, f, p)
-        strip(mut v, s, f, p)
-        picture(mut v, s, f, p)
-        string(mut v, s, f, p)
-        flying(mut v, s, f, p)
-        if !(s.gate is .In) && !s.error.is_empty() {
-            let y = list_top(s) + s.names.len().to_f32() * f.name_h + 14.0
-            at(mut v, "error", f.g, y, f.col - f.g, 44.0, ui.Style {}) { v => words(mut v, "w", s.error, f.col - f.g, 44.0, type_of(17.0, REGULAR, p.dim)) }
+        if !(s.gate is .In) {
+            door(mut v, s, f, p)
+            return
         }
+        if !in_air(s) {
+            names(mut v, s, f, p)
+            list(mut v, s, f, p)
+            song(mut v, s, f, p)
+            heading(mut v, s, f, p)
+            corner(mut v, s, f, p)
+            strip(mut v, s, f, p)
+            picture(mut v, s, f, p)
+            flying(mut v, s, f, p)
+        }
+        if s.arrival.active { arrival(mut v, s, f, p) } else { string(mut v, s, f, p) }
     }
     v.describe(0, "Bloody Music")
     v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
         match e.kind {
-            .Key { key, .. } => if takes_key(s, key, e.mods) { .Send(.Key(key, e.mods)) } else { .Pass }
+            .Key { key, repeat } => if (!repeat || s.gate is .In) && takes_key(s, key, e.mods) { .Send(.Key(key, e.mods)) } else { .Pass }
             .Text { text } => if s.in_field && searching(s) || e.mods.cmd || e.mods.ctrl { .Pass } else { .Send(.Typed(text.clone())) }
             _ => .Pass
         }
@@ -37,7 +38,7 @@ priv fn heading(mut v: ui.View<Msg>, s: State, f: Frame, p: Ink) {
     let find = s.place is .Find && !s.open
     if find { search(mut v, s, f, p) }
     let shrink = v.spring("shrink", if s.open { 1.0 } else { 0.0 }, SOFT)
-    let shown = s.open || (!(s.place is .Home) && !find) || s.gate is .Welcome
+    let shown = s.open || (!(s.place is .Home) && !find)
     if !shown { return }
     let name = if !s.open { s.name } else if s.place is .Home { "Bloody Music" } else { s.name }
     let t = settle(s.turn.ms(s, v.now_ns, 540.0), 540.0)

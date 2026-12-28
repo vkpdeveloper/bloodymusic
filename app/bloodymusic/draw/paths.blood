@@ -1,0 +1,73 @@
+namespace bloodymusic
+
+priv fn cord(mut c: ui.canvas.Ctx, f: Frame, q: Pose, t: f32, red: ui.Color) {
+    let off = unit((t - q.land - 0.14) / 0.24)
+    if off >= 1.0 { return }
+    let ax = mix(f.w / 2.0, q.x, 0.55)
+    let r = radians(q.rz)
+    let reach = 25.0 * q.size * std.f32.cos(radians(q.rx))
+    let ex = q.x + std.f32.sin(r) * reach + std.f32.sin(off * 9.0) * 22.0 * off
+    let on = out_cubic((t - 0.06) / 0.3)
+    let ey = mix(mix(-10.0, q.y - std.f32.cos(r) * reach, on), -20.0, off * off)
+    let length = f.h / 2.0 + 10.0
+    let loose = off + if t > 0.5 { unit((length - ey) / length) } else { 0.0 }
+    let sag = loose * 46.0 * std.f32.cos(t * 7.0)
+    let width = std.f32.max(1.2, 2.2 * q.size * (1.0 - 0.35 * unit((ey - length) / 260.0)))
+    let prev = ui.canvas.Pt.new(ax, -10.0)
+    for i in 1u64..27 {
+        let k = i.to_f32() / 26.0
+        let next = ui.canvas.Pt.new(mix(ax, ex, k) + 2.0 * k * (1.0 - k) * sag, mix(-10.0, ey, k))
+        c.line(prev, next, pen(mix(1.4, width, k), red))
+        prev = next
+    }
+}
+
+priv fn trampoline(mut c: ui.canvas.Ctx, f: Frame, q: Pose, t: f32, ink: ui.Color) {
+    let x = f.w / 2.0
+    let ly = f.h - FOOT
+    let w = out_cubic((t - 0.08) / 0.4) * x
+    let y = q.y + 26.0 * q.size
+    let st = pen(2.0, ink)
+    let a = ui.canvas.Pt.new(x - w, ly)
+    let b = ui.canvas.Pt.new(x + w, ly)
+    if y <= ly + 0.5 { c.line(a, b, st) ; return }
+    let left = ui.canvas.Pt.new(x - 17.0, y - 5.0)
+    let right = ui.canvas.Pt.new(x + 17.0, y - 5.0)
+    c.line(a, left, st)
+    c.quad_bezier(left, ui.canvas.Pt.new(x, y + 6.0), right, st)
+    c.line(right, b, st)
+}
+
+priv fn slide(mut c: ui.canvas.Ctx, f: Frame, t: f32, p: Ink) {
+    let dt = std.f32.max(0.0, t - SLIDE_EXIT + 0.02)
+    let flat = 1.0 - std.f32.exp(-7.5 * dt) * std.f32.cos(11.0 * dt)
+    let head = out_cubic((t - 0.16) / 0.8)
+    let k = slide_u(t)
+    let red = unit(1.0 - (t - SLIDE_EXIT) / 0.34)
+    let points: Vec<Rail> = []
+    let order: Vec<u64> = []
+    for i in 0u64..91 {
+        let u = i.to_f32() / 90.0
+        let q = slide_point(f, u)
+        points.push(Rail { x: mix(q.x, f.w * u, flat), y: mix(q.y, f.h - FOOT, flat), z: q.z, scale: mix(std.f32.pow(q.scale, 1.6) * 2.1, 2.0, unit(flat)) })
+        if u <= head && i < 90 { order.push(i) }
+    }
+    // Draw the far side first at the two crossings.
+    for i in 1..order.len() {
+        let n = order[i]
+        let j = i
+        while j > 0 && points[order[j - 1]].z > points[n].z {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = n
+    }
+    for i in order {
+        let a = points[i]
+        let b = points[i + 1]
+        let done = (i + 1).to_f32() / 90.0 <= k
+        let color = if done { ui.Color.mix_srgb(p.rest, p.red, red) } else { p.rest }
+        let ink = if flat > 0.02 { color } else { ui.Color.mix_srgb(p.back, color, mix(0.45, 1.0, (a.z + 1.0) / 2.0)) }
+        c.line(ui.canvas.Pt.new(a.x, a.y), ui.canvas.Pt.new(b.x, b.y), pen(a.scale, ink))
+    }
+}

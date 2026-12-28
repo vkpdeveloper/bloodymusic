@@ -38,6 +38,7 @@ struct Live {
     reading: bool = false
     playSerial: u64 = 0
     session: str = ""
+    browser: str = ""
     account: str = ""
     avatar: str = ""
     handle: str = ""
@@ -173,28 +174,25 @@ priv fn clear_personal(mut s: State) {
     s.live = Live { audio: s.live.audio.clone(), page: s.live.page, volume: s.live.volume }
 }
 
-fn apply_live(mut s: State, move data: Live) {
+fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
     if data.session == "expired" || (!s.live.account.is_empty() && data.account.trim().is_empty()) {
         clear_personal(mut s)
-        s.expired = true
         enter(mut s, .Choose)
         s.error = data.error.clone()
         return
     }
-    // The helper carries on as a guest while the listener decides what to do.
-    let signed = !data.account.trim().is_empty()
-    if !signed && !(s.gate is .In) { return }
+    if data.account.trim().is_empty() || s.gate is .Choose { return }
     if account_changed(s.live, data) && !s.live.account.is_empty() {
         clear_personal(mut s)
         enter(mut s, .In)
     }
-    if signed && !(s.gate is .In | .Welcome) {
-        s.expired = false
-        s.error = ""
-        let welcome = s.gate is .Waiting
-        s.live.account = data.account.clone()
-        s.live.avatar = data.avatar.clone()
-        enter(mut s, if welcome { .Welcome } else { .In })
+    if !(s.gate is .In) {
+        let fly = s.gate is .Waiting && !s.calm
+        enter(mut s, .In)
+        if fly {
+            s.arrival = Arrival { active: true, way: choose_way(seed) }
+            s.opened = Cue {}
+        }
     }
     // A page the listener has already left, sent before the helper saw the last press.
     let stale = data.page < s.page_target

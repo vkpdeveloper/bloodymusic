@@ -1,4 +1,4 @@
-// The pages, playlists, search and queue behind one account or guest session.
+// The pages, playlists, search and queue behind one account.
 import { setTimeout as delay } from "node:timers/promises";
 import * as models from "./models.mjs";
 import { Offline } from "./session.mjs";
@@ -40,15 +40,16 @@ function route(value) {
   return { view, browseId, ...(params && { params }) };
 }
 
-/** `changed` is called whenever the snapshot may differ. `revision` continues the page count. */
-export function openCatalog({ request, signed }, { changed = () => {}, revision = 0, retry = 1000 } = {}) {
+/** `changed` is called whenever the snapshot may differ. */
+export function openCatalog({ request }, { changed = () => {}, retry = 1000 } = {}) {
+  let revision = 0;
   let active = true;
   let issue = "";
   const tracks = openTracks(request, changed);
   const cache = new Map(); // key -> { result, at }
-  let profile = { account: signed ? "Signed in" : "" };
+  let profile = { account: "Signed in" };
   let playlists = [];
-  let settled = !signed;
+  let settled = false;
   let page;
   let search = { query: "", found: [], completion: "", finding: false };
   let starting = 0;
@@ -69,7 +70,6 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
   const always = () => true;
 
   async function identify() {
-    if (!signed) return;
     try {
       const info = models.profile(await persist(() => request("/account/account_menu"), always));
       if (info.account || info.avatar || info.handle) {
@@ -81,7 +81,6 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
 
   // The guide has the order the listener knows. The library has the covers, and playlists the guide leaves out.
   async function guide() {
-    if (!signed) return;
     const [short, saved] = await Promise.all([
       persist(() => request("/guide"), always).then(models.guide, () => []),
       persist(() => load({ view: "library", browseId: libraries.playlists }), always)
@@ -219,10 +218,9 @@ export function openCatalog({ request, signed }, { changed = () => {}, revision 
   void identify();
   void guide();
   // Keep likely navigation targets warm.
-  for (const view of ["new_releases", "explore", ...(signed ? ["library"] : [])]) load({ view, browseId: pages[view] }).catch(() => {});
+  for (const view of ["new_releases", "explore", "library"]) load({ view, browseId: pages[view] }).catch(() => {});
 
   return {
-    get revision() { return revision; },
     upcoming: tracks.upcoming,
     command(action, value = "") {
       issue = "";

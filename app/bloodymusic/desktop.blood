@@ -17,7 +17,7 @@ extern service Desktop {
 
 /// What the helper is asked to do with the saved login. `connect` sends its number in server.mjs.
 @derive(Copy, Eq)
-enum Mode { Resume, Guest, SignIn }
+enum Mode { Resume, SignIn }
 
 struct Session {
     player: Player = Player {}
@@ -26,8 +26,6 @@ struct Session {
     seen: u64 = 0
     // Poll quickly until this time, while an answer is likely to arrive.
     busy_until: u64 = 0
-    // The name and picture stay for a moment after signing in.
-    greeted: u64 = 0
     looked: u64 = 0
     last: Vec<u8> = []
 }
@@ -50,7 +48,7 @@ priv fn connect(mut s: State, mut session: Session, mode: Mode) needs { Desktop,
         s.error = "Could not start the local connection. Try again."
         return
     }
-    if Desktop.service(pair[0..n], match mode { .Resume => 0, .SignIn => 1, .Guest => 2 }) == 0 {
+    if Desktop.service(pair[0..n], match mode { .Resume => 0, .SignIn => 1 }) == 0 {
         Desktop.stop()
         s.error = "Could not start the music service. Reinstall Bloody Music and try again."
         return
@@ -98,7 +96,6 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
                         disconnect(mut sh, mut s, mut session, error)
                     }
                 }
-                "guest" => connect(mut s, mut session, .Guest)
                 "cancel" => disconnect(mut sh, mut s, mut session, "")
                 _ => {
                     // The answer may equal the last one, and still has to replace what the press showed.
@@ -108,14 +105,6 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
                     }
                 }
             }
-        }
-    }
-    if s.gate is .Welcome {
-        if session.greeted == 0 { session.greeted = now } else if now > session.greeted + 1_700_000_000 {
-            session.greeted = 0
-            enter(mut s, .In)
-            refresh_picture(mut s)
-            changed = true
         }
     }
     let .Some(mode) = session.mode else { return changed }
@@ -131,11 +120,15 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
         match data.session {
             "unreadable" => s.error = "Could not read the answer from YouTube Music."
             "idle" => disconnect(mut sh, mut s, mut session, "")
-            "closed" | "signedout" => disconnect(mut sh, mut s, mut session, data.error)
+            "closed" | "signedout" | "expired" => disconnect(mut sh, mut s, mut session, data.error)
             // The browser is open, or the saved login waits for the network.
-            "login" | "waiting" => s.error = data.error.clone()
+            "login" => {
+                s.browser = match data.browser { "Chrome" | "Chromium" | "Brave" | "Edge" => data.browser.clone(), _ => "" }
+                s.error = ""
+            }
+            "waiting" => s.error = data.error.clone()
             _ => {
-                if account_changed(s.live, data) || data.session == "expired" {
+                if account_changed(s.live, data) {
                     clear_covers(mut sh, mut s)
                     if !s.live.account.is_empty() { close_player(mut session.player) }
                 }
@@ -143,7 +136,7 @@ priv fn update(mut sh: ui.Window, mut s: State, mut session: Session, mut buffer
                 run_player(mut session.player)
                 for art in data.artwork { receive_cover(mut sh, mut s, art.key, art.data) }
                 data.artwork.clear()
-                apply_live(mut s, move data)
+                apply_live(mut s, move data, now)
                 // The next helper starts from the login this one has saved.
                 if !s.live.account.is_empty() { session.mode = .Some(.Resume) }
             }
@@ -190,6 +183,13 @@ priv fn save_theme(theme: Theme) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio 
 /// Gives the keyboard to the search field once it is drawn, and otherwise to the window. Asking for
 /// a field that is not there yet would leave nobody with it, and lose what is typed meanwhile.
 fn keep_keyboard(mut s: State, mut scene: ui.Scene<Msg>) {
+    if s.gate is .Choose | .Waiting {
+        let pressing = scene.pressed() == sign_button()
+        if pressing != s.pressing {
+            s.pressing = pressing
+            scene.invalidate()
+        }
+    }
     let want = if searching(s) && scene.rect_of(field_id()) is .Some(_) { field_id() } else { root_id() }
     if scene.focused() != want { scene.input_with(mut s, .Focus { id: want }, draw, on) }
     s.in_field = scene.focused() == field_id()
@@ -215,6 +215,7 @@ fn follow_scroll(mut s: State, scene: ui.Scene<Msg>) -> bool {
 fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State) needs { ui.WindowHost, Desktop, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let session = Session {}
     connect(mut s, mut session, .Resume)
+    if session.mode is .None { enter(mut s, .Choose) }
     defer Desktop.stop()
     let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let storage = std.buf.filled<u8>(524288, 0)
@@ -230,6 +231,7 @@ fn run_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State) needs {
                 scene.invalidate()
             }
         }
+        advance_arrival(mut sh, mut s, now)
         s.moving.set(false)
         let phone = s.view.get().phone
         let kind = scene.step_host_with(s, mut sh, draw)

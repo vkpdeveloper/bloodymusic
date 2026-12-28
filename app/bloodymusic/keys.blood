@@ -144,10 +144,7 @@ fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>)
             }
             back(mut s, mut cmds)
         }
-        .Escape => {
-            if s.gate is .Waiting { enter(mut s, .Choose) ; send(mut s, "cancel") ; return }
-            back(mut s, mut cmds)
-        }
+        .Escape => back(mut s, mut cmds)
         .Backspace => if typing { back(mut s, mut cmds) }
         .Space => toggle(mut s)
         .Enter => {

@@ -16,25 +16,23 @@ test "an update accepts partial details and only usable YouTube Music links" {
     assert parse_live(r#"{"audio": "http://127.0.0.1.example.org/ab/"}"#) is .Some(d) && d.audio.is_empty()
 }
 
-test "signing in greets the listener, and an expired login keeps nothing of theirs" {
+test "only a finished sign-in flies, expiry forgets the listener and returns to the button" {
     let s = State {}
     enter(mut s, .Choose)
-    assert s.names.len() == 2 && s.names[0].name == "Sign in"
-    // What the helper finds as a guest stays off the screen until the listener chooses it.
-    apply_live(mut s, Live { page: 1, shelves: fake_page(HOME_URL) })
-    assert s.gate is .Choose && s.live.shelves.is_empty()
-    press(mut s, 0, mut ui.Cmds.new<Msg>())
-    assert s.gate is .Waiting && s.names[0].name == "Finish in your browser" && s.pending[0].action == "signin"
+    assert s.names.is_empty()
+    sign_in(mut s)
+    assert s.gate is .Waiting && s.pending[0].action == "signin"
+    apply_live(mut s, Live { account: "Asha Rao", avatar: "https://pretend.example/a" })
+    assert in_air(s) && s.names.len() == 2
     apply_live(mut s, Live { account: "Asha Rao", avatar: "https://pretend.example/a", playlists: fake_playlists(), settled: true })
-    assert s.gate is .Welcome && s.name == "Asha Rao" && wanted_picture(s) == "https://pretend.example/a"
-    enter(mut s, .In)
     assert s.names.len() == 11 && s.names[2].name == "Liked songs" && s.names[10].name == "Library"
     s.past = ["private search"]
     apply_live(mut s, Live { session: "expired" })
-    assert s.gate is .Choose && s.names[0].name == "Sign in again"
+    assert s.gate is .Choose && s.names.is_empty() && !s.arrival.active
     assert s.live.account.is_empty() && s.live.playlists.is_empty() && s.past.is_empty() && s.known.is_empty()
-    press(mut s, 1, mut ui.Cmds.new<Msg>())
-    assert s.gate is .In && s.names[0].name == "For you"
+    let saved = State {}
+    apply_live(mut saved, Live { account: "Asha Rao" })
+    assert saved.gate is .In && !saved.arrival.active
 }
 
 test "another account replaces everything, but a name that arrives late does not" {

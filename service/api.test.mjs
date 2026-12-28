@@ -13,11 +13,10 @@ const next = token => token && [{ nextContinuationData: { continuation: token } 
 const home = { contents: { sectionListRenderer: { contents: [shelf("One")], continuations: next("two") } } };
 const batch = (name, token) => ({ continuationContents: { sectionListContinuation: { contents: [shelf(name)], continuations: next(token) } } });
 
-function app({ signed = true, answer = () => undefined, revision = 0 } = {}) {
+function app({ answer = () => undefined } = {}) {
   const calls = [];
   const pending = new Map();
   const catalog = openCatalog({
-    signed,
     async request(path, body = {}) {
       calls.push({ path, body });
       const special = await answer(path, body, calls);
@@ -41,7 +40,7 @@ function app({ signed = true, answer = () => undefined, revision = 0 } = {}) {
       }
       return { contents: [song("Example")] };
     },
-  }, { retry: 5, revision });
+  }, { retry: 5 });
   return { catalog, calls, pending };
 }
 
@@ -70,13 +69,6 @@ test("profile, sidebar and cached pages need no further requests, and playback s
   assert.equal(catalog.snapshot().error, "");
   assert.equal(catalog.snapshot().videoId, "sample00001");
   assert.equal(calls.at(-1).path, "/next");
-});
-
-test("a guest never asks for account data", async () => {
-  const { catalog, calls } = app({ signed: false });
-  await settle();
-  assert.equal(catalog.snapshot().account, "");
-  assert.deepEqual(calls.map(({ path, body }) => body.browseId ?? path), ["FEmusic_home", "FEmusic_new_releases", "FEmusic_explore"]);
 });
 
 const answer = (...titles) => ({ contents: titles.map((title, i) => ({ musicTwoRowItemRenderer: {
@@ -167,21 +159,20 @@ test("Home loads its second batch by itself and the rest on request, on the same
 });
 
 test("each accepted navigation counts one page", async () => {
-  const { catalog } = app({ revision: 4 });
+  const { catalog } = app();
   const page = () => catalog.snapshot().page;
-  assert.equal(page(), 5);
+  assert.equal(page(), 1);
   await settle();
   catalog.command("open", site + "/library/albums");
-  assert.equal(page(), 6);
+  assert.equal(page(), 2);
   catalog.command("open", site + "/playlist?list=abc");
-  assert.equal(page(), 7);
+  assert.equal(page(), 3);
   assert.equal(catalog.command("open", site + "/library/unknown"), false);
   // Looking something up, warming a page and playing one stay on the same page.
   catalog.command("find", "word");
   catalog.command("warm", site + "/playlist?list=other");
   catalog.command("play", site + "/playlist?list=other");
-  assert.equal(page(), 7);
-  assert.equal(catalog.revision, 7);
+  assert.equal(page(), 3);
 });
 
 test("a lost connection is retried until the page loads, other failures are shown", async () => {
