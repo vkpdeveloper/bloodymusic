@@ -12,11 +12,11 @@ const NAME_READY = 17.2;
 
 // Jaan Pehchan Ho is counted at half time, or he'd shake his head off.
 const songs = [
-  { file: "big-dawgs", title: "Big Dawgs", artist: "Hanumankind & Kalmi", bpm: 90 },
-  { file: "elephant", title: "Elephant", artist: "Tame Impala", bpm: 123 },
-  { file: "jaan-pehchan-ho", title: "Jaan Pehchan Ho", artist: "Mohammed Rafi", bpm: 94.5 },
-  { file: "aruarian-dance", title: "Aruarian Dance", artist: "Nujabes", bpm: 99.24 },
-  { file: "voodoo-child", title: "Voodoo Child", artist: "Jimi Hendrix", bpm: 87 },
+  { file: "big-dawgs-e06539819c21", title: "Big Dawgs", artist: "Hanumankind & Kalmi", bpm: 90 },
+  { file: "elephant-8ba6a02db720", title: "Elephant", artist: "Tame Impala", bpm: 123 },
+  { file: "jaan-pehchan-ho-a10b63d4abe0", title: "Jaan Pehchan Ho", artist: "Mohammed Rafi", bpm: 94.5 },
+  { file: "aruarian-dance-d2bd0776b559", title: "Aruarian Dance", artist: "Nujabes", bpm: 99.24 },
+  { file: "voodoo-child-3d7ce584c271", title: "Voodoo Child", artist: "Jimi Hendrix", bpm: 87 },
 ];
 
 // Screens with enough pixels to show more than 1080p.
@@ -175,7 +175,7 @@ export function Stage({ children }: { children: React.ReactNode }) {
         </span>
       </button>
 
-      <audio ref={audio} src="/audio/big-dawgs.m4a" preload="auto" muted={muted} onEnded={nextSong} />
+      <audio ref={audio} src={`/audio/${songs[0].file}.m4a`} preload="auto" muted={muted} onEnded={nextSong} />
     </main>
   );
 }

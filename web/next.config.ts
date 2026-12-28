@@ -10,6 +10,11 @@ const nextConfig: NextConfig = {
   },
   headers: () => [
     {
+      // Browsers keep these for a year, so a changed film or song needs a new file name.
+      source: "/:folder(audio|film)/:file",
+      headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+    },
+    {
       // Safari and Chrome both call every Mac "Intel". Chrome tells the truth if asked,
       // and Critical-CH makes it ask again before the first page is shown.
       source: "/",
