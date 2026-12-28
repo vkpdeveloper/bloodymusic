@@ -97,6 +97,7 @@
     @apply absolute inset-x-0 bottom-[max(1.5rem,env(safe-area-inset-bottom))] mx-auto flex w-[min(100%-2.5rem,45rem)] flex-col-reverse items-center gap-3;
   }
   .downloads,
+  .github,
   .sound {
     @apply invisible opacity-0;
     transition:
@@ -104,6 +105,7 @@
       visibility 0s;
   }
   [data-scene="home"] .downloads,
+  [data-scene="home"] .github,
   .stage:not([data-scene="door"]) .sound {
     @apply visible opacity-100;
   }
@@ -170,8 +172,21 @@
   .sound {
     @apply absolute bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-5 flex items-center gap-3 text-left text-sm text-white/60 hover:text-white;
   }
+  .github {
+    @apply absolute right-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] p-2;
+  }
+  .github .drops {
+    transform-origin: 0 20px;
+    transition: scale 500ms cubic-bezier(0.3, 0, 0.2, 1);
+  }
+  .github:hover .drops {
+    scale: 1 1.18;
+  }
   /* On a tall screen the bottom is taken by the downloads. */
   @media (max-aspect-ratio: 1/1) {
+    .github {
+      @apply top-[max(0.75rem,env(safe-area-inset-top))] bottom-auto;
+    }
     .sound {
       @apply top-[max(1.25rem,env(safe-area-inset-top))] bottom-auto;
     }

@@ -1,4 +1,5 @@
-const releases = "https://github.com/vkpdeveloper/earbleed/releases/latest/download";
+export const repo = "https://github.com/vkpdeveloper/earbleed";
+const releases = `${repo}/releases/latest/download`;
 const scripts = "https://raw.githubusercontent.com/vkpdeveloper/earbleed/main";
 const unix = `curl -fsSL ${scripts}/install.sh | sh`;
 

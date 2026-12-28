@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { CopyCommand, DownloadLink } from "./download";
+import { GitHubLink } from "./github";
 import { Help } from "./help";
 import { detectPlatform, platforms } from "./platforms";
 import { Stage } from "./stage";
@@ -34,10 +35,11 @@ export default async function Home() {
           </div>
         ))}
       </section>
+      <GitHubLink />
       <Help />
       <noscript>
         <style>{`.door, .skip, .sound { display: none !important }
-          .film picture, .downloads { visibility: visible !important; opacity: 1 !important }`}</style>
+          .film picture, .downloads, .github { visibility: visible !important; opacity: 1 !important }`}</style>
       </noscript>
     </Stage>
   );
