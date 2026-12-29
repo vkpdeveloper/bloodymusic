@@ -427,7 +427,7 @@ export async function startAudio({ connections = openConnections() } = {}) {
         },
       };
       const started = chunk;
-      chunk.done = download(track, index, chunk).catch((error) => {
+      chunk.done = download(track, index, chunk).then(() => { track.error = undefined; }, (error) => {
         if (chunks.get(key) === started) chunks.delete(key);
         if (!started.early) fail(track, error);
         started.error = error;
