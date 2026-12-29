@@ -182,6 +182,26 @@ test("continues mid-song with a new link after a refusal or a lost connection", 
   assert.equal(audio.info(SONG).error, undefined);
 });
 
+test("a connection error is forgotten once the song loads again with the same link", async (t) => {
+  let down = true;
+  const { audio, seen } = await setup(t, {
+    media({ response, start }) {
+      if (!down || start === CHUNK * 3 + 999) return false;
+      response.destroy();
+      return true;
+    },
+  });
+  audio.play(SONG);
+  // Four retries, further apart each time.
+  await pause(3700);
+  await until(() => audio.info(SONG).error);
+  down = false;
+  audio.play(SONG);
+  await until(() => seen.ranges.includes(CHUNK * 3));
+  await until(() => !audio.info(SONG).error);
+  assert.equal(seen.lookups.length, 1);
+});
+
 test("stops downloading a long recording when the player leaves", async (t) => {
   const { seen, get } = await setup(t, { length: CHUNK * 80 });
   const response = await get();
