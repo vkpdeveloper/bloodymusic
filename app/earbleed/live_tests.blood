@@ -139,6 +139,29 @@ test "a repeated update for the end of a long list neither drops nor doubles the
     assert s.live.queue.len() == 1 && s.live.queue[0].row == 1
 }
 
+test "the chosen song in the queue stays chosen when the songs above it leave" {
+    let s = pretend()
+    let data = s.live.clone()
+    for i in 0..data.queue.len() { data.queue[i].row = i + 1 }
+    apply_live(mut s, data.clone())
+    open_song(mut s, .Next, mut ui.Cmds.new<Msg>())
+    s.sel = .Some(5)
+    s.acting = true
+    let _ = data.queue.remove(0) catch { std.NotFound {} => return }
+    apply_live(mut s, data.clone())
+    assert s.sel == .Some(4) && s.queue[4].row == 6 && s.acting
+    // The song itself is gone. Its actions must not pass to the next one.
+    let _ = data.queue.remove(4) catch { std.NotFound {} => return }
+    apply_live(mut s, data.clone())
+    assert !s.acting
+    // A resting pointer stays where it is instead.
+    s.keys = false
+    s.sel = .Some(3)
+    let _ = data.queue.remove(0) catch { std.NotFound {} => return }
+    apply_live(mut s, move data)
+    assert s.sel == .Some(3)
+}
+
 test "a new heading above the selected song keeps Enter on that occurrence" {
     let s = pretend()
     s.place = .List

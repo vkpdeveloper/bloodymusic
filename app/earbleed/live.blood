@@ -332,7 +332,9 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
     } else if s.place is .List && s.url == s.page_url && !s.live.loading && !stale && (listed_before || s.url == HISTORY_URL) {
         list_page(mut s, page_rows(s.live, s.page_url))
     }
-    s.queue = [live_card(item) for item in s.live.queue]
+    let queue = [live_card(item) for item in s.live.queue]
+    if s.open { keep_chosen(mut s, queue) }
+    s.queue = move queue
     if s.open && s.sel is .Some(i) && i >= s.queue.len() { s.sel = .None }
     if answered && s.place is .Find { list_found(mut s, false) }
     list_names(mut s)
@@ -340,6 +342,26 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
         if s.live.account != "Signed in" { s.name = s.live.account.clone() }
     }
     refresh_picture(mut s, s.forward)
+}
+
+/// A song that was just added has no row number until the helper answers.
+priv fn same_entry(a: Card, b: Card) -> bool { a.url == b.url && (a.row == b.row || a.row == 0 || b.row == 0) }
+
+/// Keeps the keyboard, and actions that are open, on their song when the queue moves around it.
+/// A resting pointer stays where it is instead.
+priv fn keep_chosen(mut s: State, next: Vec<Card>) {
+    let .Some(i) = s.sel else { return }
+    if i >= s.queue.len() || !s.keys && !s.acting { return }
+    let was = s.queue[i].clone()
+    if i < next.len() && same_entry(next[i], was) { return }
+    for j in 0..next.len() {
+        if same_entry(next[j], was) {
+            s.sel = .Some(j)
+            s.reveal_row = s.sel
+            return
+        }
+    }
+    s.acting = false
 }
 
 /// Asks for the songs after the ones already here. The page now has `rows` rows.
