@@ -120,3 +120,24 @@ test("leaving a page stops its downloads", async t => {
   artwork.close();
   assert.equal(requests[0].options.signal.aborted, true);
 });
+
+test("an oversized chunked cover stops downloading and retries at the smaller size", async t => {
+  let cancelled = false;
+  let chunks = 0;
+  const { artwork, requests } = page(t, url => {
+    if (url.includes("w480")) return image(120 * 1024);
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (++chunks > 10) controller.close();
+        else controller.enqueue(new Uint8Array(64 * 1024));
+      },
+      cancel() { cancelled = true; },
+    }), { headers: { "content-type": "image/jpeg" } });
+  });
+  const snapshot = { cover };
+  artwork.take(snapshot, room);
+  await settle();
+  assert.equal(cancelled, true);
+  assert.equal(requests.length, 2);
+  assert.equal(artwork.take(snapshot, room)[0].data.length, 160 * 1024);
+});

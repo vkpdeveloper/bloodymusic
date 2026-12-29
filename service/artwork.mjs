@@ -1,7 +1,7 @@
 // Fetches covers at the size they are shown and hands each one to the app once.
 const PARALLEL = 16;
 const BATCH = 16;
-const MAX_BASE64 = 160 * 1024;
+const MAX_BYTES = 120 * 1024; // 160 KiB after base64 encoding.
 // The app keeps this many covers and drops the oldest. Send a dropped one again when it is needed.
 export const APP_COVERS = 600;
 
@@ -30,9 +30,16 @@ function* covers({ account, avatar, cover, art, found = [], shelves = [], playli
   yield cover;
   if (account) yield avatar;
   yield art;
-  for (const items of [found, shelves.flatMap(shelf => shelf.cards).slice(0, 24), playlists, queue]) {
-    for (const item of items) yield item.cover;
+  for (const item of found) yield item.cover;
+  let preview = 0;
+  previewRows: for (const { cards } of shelves) {
+    for (const card of cards) {
+      yield card.cover;
+      if (++preview === 24) break previewRows;
+    }
   }
+  for (const item of playlists) yield item.cover;
+  for (const item of queue) yield item.cover;
   for (const { cards } of shelves) for (const card of cards) yield card.cover;
 }
 
@@ -62,8 +69,17 @@ export function openArtwork({ changed = () => {} } = {}) {
         await response.body?.cancel();
         return;
       }
-      const data = Buffer.from(await response.arrayBuffer()).toString("base64");
-      if (data && data.length <= MAX_BASE64) return data;
+      // A chunked response can exceed the limit even without a Content-Length.
+      const chunks = [];
+      let bytes = 0;
+      if (response.body) {
+        for await (const chunk of response.body) {
+          bytes += chunk.length;
+          if (bytes > MAX_BYTES) break;
+          chunks.push(chunk);
+        }
+      }
+      if (bytes && bytes <= MAX_BYTES) return Buffer.concat(chunks, bytes).toString("base64");
       if (url === key) return;
     }
   }
@@ -122,7 +138,12 @@ export function openArtwork({ changed = () => {} } = {}) {
         sent.clear();
       }
       large = [near, cover, avatar].filter(Boolean);
-      wanted = [...new Set(covers(snapshot, near))].filter(key => artworkSource(key, 320)).slice(0, APP_COVERS - 2);
+      const unique = new Set();
+      for (const key of covers(snapshot, near)) {
+        if (!unique.has(key) && artworkSource(key, 320)) unique.add(key);
+        if (unique.size === APP_COVERS - 2) break;
+      }
+      wanted = [...unique];
       const needed = new Set(wanted.map(key => `${sizeOf(key)} ${key}`));
       for (const [id, controller] of loading) if (!needed.has(id)) controller.abort();
       const batch = [];
