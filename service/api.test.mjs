@@ -95,12 +95,16 @@ test("answers for older words are never shown", async () => {
   waiting.get("suggest new")(typed("new songs", "Newest"));
   await settle();
   assert.deepEqual([names(), catalog.snapshot().completion], [["Newest"], "new songs"]);
+  // The full search adds rows below the ones already showing.
   waiting.get("search new")(answer("Best", "Newest"));
   await settle();
-  assert.deepEqual([names(), catalog.snapshot().finding], [["Best", "Newest"], false]);
-  // Typing the same words again needs no new search.
+  assert.deepEqual([names(), catalog.snapshot().finding], [["Newest", "Best"], false]);
+  // Typing the same words again needs no new search and keeps the order.
   catalog.command("find", "");
   assert.deepEqual(names(), []);
+  catalog.command("find", "new");
+  await settle();
+  assert.deepEqual(names(), ["Newest", "Best"]);
   catalog.command("find", "old");
   await settle();
   assert.deepEqual(names(), ["Old"]);

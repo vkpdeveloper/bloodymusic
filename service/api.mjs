@@ -260,7 +260,8 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     const held = cache.get(key);
     if (held && Date.now() - held.at < FRESH) return held.result;
     const { view, query, browseId, params } = target;
-    const result = query ? request("/search", { query }).then(models.results)
+    const result = view === "suggestions" ? request("/music/get_search_suggestions", { input: query }).then(models.suggestions)
+      : query ? request("/search", { query }).then(models.results)
       : request("/browse", { browseId, params }).then(response => batch(response, view));
     if (view === "home") result.then(() => {
       if (active && !keptHistory) void refreshHistory();
@@ -370,24 +371,24 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
     return true;
   }
 
-  // Suggestions come first and the full search adds to them. Answers for older words are dropped.
+  // Suggestions come first and the full search goes below them, so a row never moves once it shows.
+  // Answers for older words are dropped.
   function find(text) {
     const query = text.trim().slice(0, 300);
     const current = search = { query, found: [], completion: "", finding: !!query };
     if (!query) return true;
     const wanted = () => search === current;
-    const add = (first, rest) => {
-      const seen = new Set(first.map(item => item.url));
-      current.found = [...first, ...rest.filter(item => !seen.has(item.url))].slice(0, 80);
+    const add = items => {
+      const seen = new Set(current.found.map(item => item.url));
+      current.found = [...current.found, ...items.filter(item => !seen.has(item.url))].slice(0, 80);
     };
-    request("/music/get_search_suggestions", { input: query }).then(response => {
-      const { queries, items } = models.suggestions(response);
+    load({ view: "suggestions", query }).then(({ queries, items }) => {
       const typed = query.toLowerCase();
       current.completion = queries.find(words => words.length > query.length && words.toLowerCase().startsWith(typed)) ?? "";
-      add(current.found, items);
+      add(items);
       if (wanted()) changed();
     }).catch(() => {});
-    persist(() => load({ view: "search", query }), wanted).then(items => add(items, current.found), () => {
+    persist(() => load({ view: "search", query }), wanted).then(add, () => {
       if (wanted()) issue = "Could not search YouTube Music. Try again.";
     }).finally(() => {
       current.finding = false;
