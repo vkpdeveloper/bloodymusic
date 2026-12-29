@@ -494,7 +494,8 @@ fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
     if !(visit.place is .Home) { s.sel = if keys { visit.sel } else { .None } }
     land(mut s, mut cmds)
-    if profile {
+    // Home can have new names above the chosen one, so the keyboard finds that name again instead.
+    if !keys || !(visit.place is .Home) {
         s.restore = .Some(visit.offset)
         s.reveal_row = .None
     }

@@ -202,7 +202,7 @@ priv fn history_changed(old: Live, data: Live) -> bool {
     false
 }
 
-priv fn using_history(s: State) -> bool {
+priv fn in_use(s: State) -> bool {
     if s.open { return true }
     if s.place is .List { return s.scrolled > 0.0 || s.sel is .Some(_) || s.acting || s.restore is .Some(_) }
     let p = s.profile
@@ -286,7 +286,7 @@ fn apply_live(mut s: State, move data: Live, seed: u64 = 0) {
     // Keep the visible edition and its paging cursor together until the next visit.
     if !stale && data.offset == 0 && data.view == "history" && s.live.view == "history" && !s.live.loading &&
         !s.live.shelves.is_empty() && history_changed(s.live, data) {
-        if s.hold_history || using_history(s) {
+        if s.hold_history || in_use(s) {
             s.hold_history = true
             data.shelves = std.mem.take(mut s.live.shelves)
             data.more = s.live.more
@@ -353,7 +353,7 @@ fn ask_more(mut s: State, rows: u64) {
 /// Shows a page's songs, keeping the listener on the same row while more arrive.
 priv fn list_page(mut s: State, move rows: Vec<Card>) {
     // Back restores all rows at once. Catch the helper up before replacing them.
-    if s.url == HISTORY_URL && s.live.more && rows.len() < s.rows.len() && using_history(s) {
+    if s.live.more && rows.len() < s.rows.len() && in_use(s) {
         if s.more_sent != rows.len() { ask_more(mut s, rows.len()) }
         return
     }

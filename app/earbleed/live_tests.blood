@@ -58,6 +58,39 @@ test "a page that was left never fills the one on screen" {
     assert s.rows[0].name == "Midnight on Marine Drive" && !s.live.loading
 }
 
+test "Back returns to the same place in a long list, by key or pointer" {
+    for keys in [true, false] {
+        let s = pretend()
+        let cmds = ui.Cmds.new<Msg>()
+        let url = "https://music.youtube.com/playlist?list=long"
+        let songs: Vec<Item> = []
+        for i in 0u64..250 {
+            let item = fake_item(i % 50)
+            item.row = i + 1
+            songs.push(move item)
+        }
+        s.place = .List
+        s.url = url.clone()
+        s.page_url = url.clone()
+        apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, shelves: [LiveShelf { cards: songs.clone() }] })
+        s.keys = keys
+        s.sel = .Some(240)
+        s.scrolled = 9000.0
+        open_card(mut s, page("Charts", "https://music.youtube.com/charts"), mut cmds)
+        back(mut s, mut cmds)
+        assert s.rows.len() == 250 && s.restore == .Some(9000.0)
+        s.pending.clear()
+        // The helper starts again with the first part of the page.
+        let part = songs.clone()
+        part.truncate(200)
+        apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, more: true, shelves: [LiveShelf { cards: move part }] })
+        assert s.rows.len() == 250 && s.pending.len() == 1 && s.pending[0].action == "more" && s.pending[0].value == "200"
+        apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, offset: 200, join: true, shelves: [LiveShelf { cards: [songs[i].clone() for i in 200u64..250] }] })
+        assert s.rows.len() == 250 && s.rows[240].row == 241
+        assert if keys { s.sel == .Some(240) } else { s.sel is .None }
+    }
+}
+
 test "an answer for older words is never listed" {
     let s = pretend()
     s.known.clear()
