@@ -484,6 +484,8 @@ fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
         .Find => {
             s.field.set(visit.query)
             s.rows = move visit.rows
+            // The helper may have searched for something else since, and adds only songs it has just found.
+            if !music_url(visit.query.trim()) { send(mut s, "find", visit.query.trim()) }
         }
         .List => {
             s.url = visit.url.clone()

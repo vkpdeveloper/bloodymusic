@@ -70,6 +70,7 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
   // Back restores rows immediately, before the helper can answer a new navigation.
   const displayed = new Set();
   let search = { query: "", found: [], completion: "", finding: false };
+  let failedSearch;
   let starting = 0;
   let menu, menuReply;
 
@@ -375,6 +376,7 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
   // Answers for older words are dropped.
   function find(text) {
     const query = text.trim().slice(0, 300);
+    if (query === search.query && search !== failedSearch) return true;
     const current = search = { query, found: [], completion: "", finding: !!query };
     if (!query) return true;
     const wanted = () => search === current;
@@ -389,7 +391,9 @@ export function openCatalog({ request, reportPlay }, { changed = () => {}, retry
       if (wanted()) changed();
     }).catch(() => {});
     persist(() => load({ view: "search", query }), wanted).then(add, () => {
-      if (wanted()) issue = "Could not search YouTube Music. Try again.";
+      if (!wanted()) return;
+      failedSearch = current;
+      issue = "Could not search YouTube Music. Try again.";
     }).finally(() => {
       current.finding = false;
       if (wanted()) changed();
