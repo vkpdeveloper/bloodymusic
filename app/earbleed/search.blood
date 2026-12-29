@@ -23,8 +23,12 @@ fn find_rows(mut s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn list_found(mut s: State, typed: bool) {
+    // An answer that has only begun has nothing to add to the rows on screen.
+    if !typed && s.live.finding && s.live.found.is_empty() && s.live.completion.is_empty() { return }
     let text = s.field.value.trim()
-    let kept = if !typed && s.sel is .Some(i) && i > 0 && i < s.rows.len() { s.rows[i].url.clone() } else { "" }
+    // The keyboard rests on the best match until it moves. Anything else in use stays in use.
+    let kept = if !typed && s.sel is .Some(i) && i < s.rows.len() && (i > 0 || !s.keys || s.acting) { s.rows[i].url.clone() } else { "" }
+    let acting = s.acting
     let was = Set.new<str>()
     for card in s.rows { let _ = was.insert(card.url.clone()) }
     s.ghost = ""
@@ -75,7 +79,7 @@ fn list_found(mut s: State, typed: bool) {
     }
     if s.ghost.is_empty() && !whole && answered { s.ghost = s.live.completion.clone() }
     s.sel = if s.rows.is_empty() || !s.keys { .None } else { .Some(0) }
-    for i in 0..s.rows.len() { if !kept.is_empty() && s.rows[i].url == kept { s.sel = .Some(i) } }
+    for i in 0..s.rows.len() { if !kept.is_empty() && s.rows[i].url == kept { s.sel = .Some(i) ; s.acting = acting } }
     if s.keys { s.reveal_row = s.sel }
     s.look = if s.sel is .Some(i) { cover_of(s.rows[i]) } else { "" }
 }

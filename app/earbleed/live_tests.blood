@@ -69,6 +69,46 @@ test "an answer for older words is never listed" {
     assert s.rows.len() == 1 && s.rows[0].name == "Nova Kline" && untyped(s) == " Kline"
 }
 
+test "going back to an earlier search asks for it again and keeps its rows meanwhile" {
+    let s = pretend()
+    s.known.clear()
+    let cmds = ui.Cmds.new<Msg>()
+    let nova = Item { title: "Nova Kline", kind: "artist", url: "https://music.youtube.com/channel/UCNovaKline" }
+    let song = fake_item(0)
+    type_text(mut s, "nova", mut cmds)
+    apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, query: "nova", found: [nova.clone(), song.clone()] })
+    s.sel = .Some(0)
+    press(mut s, 0, mut cmds)
+    open_find(mut s, "vela", mut cmds)
+    apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, query: "vela", found: [fake_item(10)] })
+    back(mut s, mut cmds)
+    s.pending.clear()
+    back(mut s, mut cmds)
+    assert s.field.value == "nova" && s.rows.len() == 2
+    assert s.pending.any(|c: Command| -> bool { c.action == "find" && c.value == "nova" })
+    s.sel = .Some(1)
+    apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, query: "nova", finding: true })
+    assert s.rows.len() == 2 && s.sel == .Some(1)
+    apply_live(mut s, Live { account: "Asha Rao", page: s.page_target, query: "nova", found: [nova, song] })
+    assert s.rows.len() == 2 && s.sel == .Some(1)
+}
+
+test "the rest of an answer leaves the row in use and its actions alone" {
+    let s = pretend()
+    s.known.clear()
+    type_text(mut s, "zz", mut ui.Cmds.new<Msg>())
+    apply_live(mut s, Live { account: "Asha Rao", query: "zz", finding: true, found: [fake_item(0), fake_item(1)] })
+    s.keys = false
+    s.sel = .Some(0)
+    apply_live(mut s, Live { account: "Asha Rao", query: "zz", finding: true, found: [fake_item(0), fake_item(1), fake_item(2)] })
+    assert s.sel == .Some(0)
+    s.acting = true
+    apply_live(mut s, Live { account: "Asha Rao", query: "zz", found: [fake_item(0), fake_item(1), fake_item(2), fake_item(3)] })
+    assert s.sel == .Some(0) && s.acting
+    type_text(mut s, "z", mut ui.Cmds.new<Msg>())
+    assert !s.acting
+}
+
 test "the line being sung is found by time" {
     let lines: Vec<Line> = [Line { at: 1000, text: "one" }, Line { at: 2500, text: "two" }, Line { at: 2500, text: "three" }, Line { at: 9000, text: "four" }]
     assert line_at(lines, 0.5) is .None

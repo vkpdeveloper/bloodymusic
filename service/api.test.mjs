@@ -110,6 +110,30 @@ test("answers for older words are never shown", async () => {
   assert.deepEqual(names(), ["Old"]);
 });
 
+test("asking for the same words again keeps the answer on screen, and tries again after a failure", async () => {
+  let broken = false;
+  const { catalog, calls } = app({ answer: (path, body) => {
+    if (broken && path === "/search") throw new Error("no");
+    if (body.query || body.input) return answer("One", "Two");
+  } });
+  const names = () => catalog.snapshot().found.map(({ title }) => title);
+  catalog.command("find", "word");
+  await settle();
+  assert.deepEqual(names(), ["One", "Two"]);
+  catalog.command("find", "word ");
+  assert.deepEqual([names(), catalog.snapshot().finding], [["One", "Two"], false]);
+  broken = true;
+  catalog.command("find", "other");
+  await settle();
+  assert.match(catalog.snapshot().error, /Could not search/);
+  broken = false;
+  const n = calls.length;
+  catalog.command("find", "other");
+  await settle();
+  assert.ok(calls.slice(n).some(({ path }) => path === "/search"));
+  assert.equal(catalog.snapshot().error, "");
+});
+
 test("a playlist plays from its name, and a song chosen meanwhile wins", async () => {
   const waiting = [];
   const { catalog } = app({ answer: (path, body) => body.browseId === "VLslow" ? new Promise(resolve => waiting.push(resolve)) : undefined });
